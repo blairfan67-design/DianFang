@@ -66,7 +66,7 @@ with tempfile.TemporaryDirectory() as temp:
     field("店长代号", "M09")
     click("发布试行标准")
     version = s.current(path)
-    assert version["sample"] and version["items"] == [a, b] and version["version"] == 1
+    assert version["sample"] and all(x[k] == y[k] for x, y in zip(version["items"], (a, b)) for k in a) and version["version"] == 1
 
     for mode, begin in (("招聘实操", "开始实操"), ("举一反三", "开始独立练习")):
         app.radio(key="skill_section").set_value(mode).run()
@@ -97,11 +97,17 @@ with tempfile.TemporaryDirectory() as temp:
     assert not app.checkbox and app.info
     app.text_area[0].input("午间接到排队报告，先确认收银权限再分流。").run()
     app.checkbox[0].check()
-    app.text_input[1].input("核实收银权限后再分流")
-    app.text_input[2].input("避免未授权收银")
+    field("怎么做", "核实收银权限后再分流")
+    field("为什么这样选 · 由店长写", "避免未授权收银")
+    field("看到什么情况", "接到排队报告")
+    app.run()
+    with patch.object(model, "ask", return_value=({"东西": "凭空的东西", "变化": "2"}, {})):
+        next(b for b in app.button if b.label == "按这个案例出题").click().run()
+    assert not app.exception
     field("店长代号", "M09")
     click("发布试行标准")
     latest = s.current(path)
+    assert "接到排队报告" in latest["items"][0]["ask"]["hire"][0] and "理货" in latest["items"][0]["ask"]["hire"][1] and "凭空" not in str(latest)
     assert not latest["sample"] and latest["version"] == 2 and len(latest["items"]) == 1
     assert [log["action"] for log in s.recent(path)] == [a["action"]] * 2
     fails(s.review, path, 2, "收银复核", "hire", ["甲","乙"], s.VERDICTS[:2], "原因", "M")

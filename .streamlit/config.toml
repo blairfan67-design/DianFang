@@ -13,6 +13,15 @@ gatherUsageStats = false
 toolbarMode = "minimal"
 
 [theme]
-primaryColor = "#17605B"
-textColor = "#1C2B2A"
-secondaryBackgroundColor = "#F3F6F5"
+base = "light"
+primaryColor = "#174F46"
+backgroundColor = "#F6FAF7"
+secondaryBackgroundColor = "#EDF5F0"
+textColor = "#182925"
+borderColor = "#D3E0DA"
+greenColor = "#2E8B4E"
+orangeColor = "#C2560C"
+violetColor = "#6554D6"
+font = "-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif"
+baseRadius = "14px"
+buttonRadius = "full"

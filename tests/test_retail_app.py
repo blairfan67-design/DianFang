@@ -11,13 +11,16 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 import retail_month as ledger
 import retail_pos as pos
-import retail_roster as shifts
+import retail_shops as shops
 import retail_skills as skills
 
 day = date(2026, 12, 28)
 tmp = tempfile.TemporaryDirectory()
 os.environ["COGTRACE_RETAIL_DB"] = str(Path(tmp.name) / "shop.db")
-path = ledger.location()
+SHOP = "巫造非遗体验中心"
+path = ledger.location(SHOP)
+cfg = shops.load(path, SHOP)
+HOURS = shops.hours(cfg)
 
 
 def check():
@@ -50,32 +53,32 @@ def upload(files):
 app = AppTest.from_file(str(ROOT/"retail_app.py"), default_timeout=30).run()
 check()
 assert not skills.current(path)
-assert len(app.dataframe[0].value) == 10 and sum(app.dataframe[0].value["销售单数"]) == 96
+assert len(app.dataframe[0].value) == 9 and sum(app.dataframe[0].value["销售单数"]) == pos.analyze(day, shop=cfg)["sales"]
 button("home_shifts")
 app.multiselect(key="s_off").select("M01").run()
 check()
 assert app.session_state["away"] == ["M01"]
-assert any("缺收银员" in x.value for x in app.markdown)
+assert any("建议申请支援" in x.value for x in app.markdown) and any("缺收银员" in x.value for x in app.markdown)
 button("nav_overview")
 button("nav_schedule")
 assert app.multiselect[0].value == ["M01"]
 app.multiselect[0].unselect("M01").run()
 assert app.session_state["away"] == []
 button("nav_overview")
-flow = ledger.encode(ledger.FLOW_FIELDS, [[day, h, h] for h in shifts.HOURS])
+flow = ledger.encode(ledger.FLOW_FIELDS, [[day, h, h] for h in HOURS])
 upload([flow])
-assert tuple(app.session_state["imports"]["客流"]) == tuple(shifts.HOURS) and not app.dataframe
+assert tuple(app.session_state["imports"]["客流"]) == HOURS and not any("销售单数" in x.value for x in app.dataframe)
 upload([b"bad"])
-assert app.error and app.session_state["imports"]["客流"] == shifts.HOURS
+assert app.error and app.session_state["imports"]["客流"] == HOURS
 app.radio(key="file_kind").set_value("收银与库存").run()
-receipts, stocks = pos.samples(day)
+receipts, stocks = pos.samples(day, cfg)
 upload([receipts, stocks])
 check()
 assert not app.session_state["imports"]["收银与库存"]["demo"]
-assert len(app.dataframe) == 1 and sum(app.dataframe[0].value["预计进店"]) == sum(shifts.HOURS)
+assert sum("销售单数" in x.value for x in app.dataframe) == 1 and sum(app.dataframe[0].value["预计进店"]) == sum(HOURS)
 button("home_cash")
 assert len(app.dataframe[0].value) == 4
-field("按小票号筛选", "S1505")
+field("按小票号筛选", "S1301")
 app.run()
 assert len(app.dataframe[-1].value) == 1
 click("记录交班")
@@ -85,18 +88,18 @@ field("店长代号", "店长A")
 field("核对依据或交班事项", "模拟复核，保留差额记录")
 click("记录交班")
 assert app.dataframe[0].value.iloc[0]["交班状态"] == "已核对"
-assert pos.handovers(path,pos.analyze(day,receipts,stocks))[0]["manager"] == "店长A"
-assert not pos.handovers(path,pos.analyze(day))
+assert pos.handovers(path,pos.analyze(day,receipts,stocks,cfg))[0]["manager"] == "店长A"
+assert not pos.handovers(path,pos.analyze(day, shop=cfg))
 assert app.session_state["imports"]["收银与库存"]["gap"] == -2
 app.selectbox[0].select(1).run()
 check()
-assert set(app.dataframe[1].value["SKU"]) == {"P01"}
+assert set(app.dataframe[1].value["SKU"]) == {"P02"}
 button("clear_imports")
 button("nav_month")
 assert app.info and not any(b.label == "保存月度复核" for b in app.button)
 button("month_build")
-for box in app.checkbox:
-    box.check()
+for n in range(2):
+    app.checkbox[n].check()
 app.text_input(key="skill_manager").input("主管A")
 button("skill_publish")
 release = skills.current(path)
@@ -130,10 +133,39 @@ assert len(skills.recent(path)) == 1 and skills.recent(path)[0]["kind"] == "收�
 button("nav_month")
 assert ledger.reviews(path, "sample", day, "M01")[0]["state"] == "提醒后做到"
 app.radio(key="file_kind").set_value("月度台账").run()
-upload([ledger.sample(day, shifts.STAFF)])
+upload([ledger.sample(day, cfg["staff"])])
 assert app.warning and not any(b.label == "保存月度复核" for b in app.button)
 app.date_input[0].set_value(day.replace(day=27)).run()
 check()
 assert not app.session_state["imports"] and app.session_state["business_day"] == day.replace(day=27)
+# 四家店分开：换店后看不到上一家的标准；改时间和员工只影响这家；人不够时提示支援
+def go(shop):
+    app.segmented_control(key="shop_pick").set_value(shop).run()
+    check()
+for other in list(shops.SHOPS)[1:]:
+    go(other)
+    assert not skills.current(ledger.location(other)) and app.session_state["cfg"]["name"] == other and not app.session_state["imports"]
+    assert app.session_state["capacity"] == shops.SHOPS[other]["capacity"]
+    for page in ("overview", "schedule", "cash", "talent", "day", "month", "overview"):
+        button(f"nav_{page}")
+item = dict(kind="推荐销售", source="R1", quote="先问口味再推荐豆子", contrast="", action="先问口味，再推荐", reason="避免买错", cue="怕酸",
+            ask=dict(hire=["甲题", "乙题"], train=["丙题", "丁题"]))
+skills.publish(ledger.location("咖啡研究院"), day, "店长K", "先问口味再推荐豆子。", "", [item], "测试")
+assert skills.current(path)["items"][0]["kind"] == "高峰分流" and skills.current(ledger.location("咖啡研究院"))["items"][0]["kind"] == "推荐销售"
+assert skills.exercise(skills.current(ledger.location("咖啡研究院")), "推荐销售", "hire")["prompts"] == ["甲题", "乙题"]
+for bad in ([("N1", 7, 15, 6, True, 8)], [("N1", 8, 12, 6, True, 8)], [("N1", 8, 15, 6, True, 8)] * 2, [], [("N1", 8, None, 6, True, 8)], [("N1", 8, 15, 5, True, 8)]):
+    try:
+        shops.save(ledger.location("咖啡研究院"), 8, 20, 18, bad)
+    except ValueError:
+        continue
+    raise AssertionError(bad)
+go("咖啡研究院")
+app.number_input(key="set_close").set_value(21).run()
+button("set_save")
+assert app.session_state["cfg"]["close"] == 21 and app.session_state["cfg"]["own"] and shops.load(path, SHOP)["close"] == 19
+for page in ("schedule", "cash", "month", "overview"):
+    button(f"nav_{page}")
+button("set_reset")
+assert app.session_state["cfg"]["close"] == 20
 tmp.cleanup()
 print("门店端到端通过，含换日、请假、文件校验、月度复核转带教与作答隔离")

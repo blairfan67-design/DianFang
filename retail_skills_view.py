@@ -9,7 +9,7 @@ import retail_skills as skills
 SECTIONS = ("提炼标准", "招聘实操", "举一反三")
 
 
-def render(day, db_path):
+def render(day, db_path, shop=""):
     ss = st.session_state
     if active := ss.get("skill_live"):
         # 作答中隐藏示范、观察点和其他模块，并固定出题时的版本。
@@ -17,13 +17,13 @@ def render(day, db_path):
         return
     if ss.get("skill_open") in SECTIONS:
         ss.skill_section = ss.pop("skill_open")
-    section = st.radio("收银服务岗", SECTIONS, horizontal=True, key="skill_section")
+    section = st.radio("门店岗位", SECTIONS, horizontal=True, key="skill_section")
     release = skills.current(db_path)
     if note := ss.pop("skill_note", None):
         st.success(note)
     if release:
         sample = " · 含模拟记录" if release["sample"] else ""
-        st.caption(f"收银服务岗 · 试行第 {release['version']} 版 · {release['day']} 当班记录{sample} · 单日示范，仍需跨班次验证")
+        st.caption(f"试行第 {release['version']} 版 · {release['day']} 当班记录{sample} · 单日示范，仍需跨班次验证")
     if section == SECTIONS[0]:
         if release:
             with st.expander("查看当前试行标准和逐字依据"):
@@ -31,7 +31,8 @@ def render(day, db_path):
                 for item in release["items"]:
                     st.markdown(f"**{item['kind']}**")
                     st.text(item["action"])
-                    st.text(f"{item['source']}　“{item['quote']}”\n理由待核实　{item['reason']}")
+                    st.text(f"看到　{item.get('cue') or '未写'}\n为什么　{item['reason']}\n怎么确认　{item.get('proof') or '未写'}\n依据　{item['source']}　“{item['quote']}”")
+                    st.text("面试题　" + "\n　　　　".join(skills.exercise(release, item["kind"], "hire")["prompts"]))
                     if other := item.get("contrast"):
                         st.text(f"{other} 对照　{release['contrasts'][other]}")
             if logs := skills.recent(db_path):
@@ -43,20 +44,28 @@ def render(day, db_path):
                         for prompt, answer, verdict in zip(log["prompts"], log["answers"], log["verdicts"]):
                             st.text(f"{prompt}\n{verdict}　{answer}")
                         st.text(f"复核人 {log['reviewer']}　{log['note']}")
-        build(day, db_path)
+        build(day, db_path, shop)
     elif not release:
         st.info("请先在“提炼标准”里核对并发布至少一条做法。")
     else:
         practice(db_path, release, "hire" if section == SECTIONS[1] else "train")
 
 
-def build(day, db_path):
+def build(day, db_path, shop):
     ss = st.session_state
-    st.subheader("从一个班次找出可教的做法", anchor=False)
-    sample = st.radio("记录来源", ("模拟当班", "粘贴脱敏记录"), horizontal=True,
-                      key="skill_source", label_visibility="collapsed") == "模拟当班"
+    st.subheader(f"{shop}　从一个班次找出可教的做法".strip(), anchor=False)
+    heard = ss.get("skill_day")  # 从“全天录音”送过来的一天
+    source = st.radio("记录来源", (*(("全天录音",) if heard else ()), "模拟当班", "粘贴脱敏记录"), horizontal=True,
+                      key="skill_source", label_visibility="collapsed")
+    sample = source == "模拟当班"
     a, b = st.columns([3, 2])
-    if sample:
+    if source == "全天录音":
+        text, other, day = heard["text"], heard["other"], heard["day"]
+        a.markdown(f"**{heard['who']}　{heard['shop']}录音里做到的**")
+        a.text(text)
+        b.markdown("**同一天漏做的，用作对照**")
+        b.text(other or "没有找到")
+    elif sample:
         text, other = skills.EXAMPLE, skills.COMPARE
         a.markdown("**M01　优秀员工示范 · 模拟**")
         a.text(text)
@@ -77,10 +86,11 @@ def build(day, db_path):
     key = hashlib.sha256(repr((day, text, other)).encode()).hexdigest()[:16]
     if ss.get("skill_input") != key:
         ss.skill_input = key
-        ss.skill_draft = (skills.preset(), "预设模拟示例", []) if sample else ([], "人工填写", [])
+        ss.skill_draft = ((heard["drafts"], "全天录音 · 本机 AI 整理", []) if source == "全天录音" else
+                          (skills.preset(), "预设模拟示例", []) if sample else ([], "人工填写", []))
         ss.skill_round = ss.get("skill_round", 0) + 1
     with st.container(horizontal=True):
-        if st.button("本机 AI 提炼", key="skill_extract", icon=":material/auto_awesome:"):
+        if source != "全天录音" and st.button("本机 AI 提炼", key="skill_extract", icon=":material/auto_awesome:"):
             try:
                 with st.spinner("在本机整理并核对原文…"):
                     drafts, notes = skills.extract(text, other)
@@ -93,13 +103,14 @@ def build(day, db_path):
             ss.skill_draft = (skills.preset(), "预设模拟示例", [])
             ss.skill_round += 1
     drafts, origin, notes = ss.skill_draft
-    st.caption(f"草稿来源　{origin} · 仅核对高峰分流和收银复核。对照仅供比较，不能用一天的数据给员工定级。")
+    st.caption(f"草稿来源　{origin} · 对照仅供比较，不能用一天的数据给员工定级。")
     for note in notes:
         st.warning(note)
     if not drafts:
         st.caption("暂无通过核对的草稿，可展开下方主题，手工选原文并填写做法。")
     selected = []
-    for i, kind in enumerate(skills.KINDS):
+    kinds = [d["kind"] for d in heard["drafts"]] if source == "全天录音" else skills.KINDS
+    for i, kind in enumerate(kinds):
         draft = next((d for d in drafts if d["kind"] == kind), {})
         prefix = f"skill_{ss.skill_round}_{i}"
         with st.expander(kind, expanded=bool(draft)):
@@ -113,15 +124,35 @@ def build(day, db_path):
             cf = {"": "没有可比记录", **{k: v for k, v in contrasts.items() if not skills.status(v)}}
             contrast = st.selectbox("相似情境", list(cf), index=list(cf).index(base.get("contrast", "")),
                                     key=args+"_other", format_func=lambda n: f"{n}　{cf[n]}")
-            action = st.text_input("员工遇到类似情况应如何处理", base.get("action", ""), key=args+"_action")
-            reason = st.text_input("为什么这样做 · 待验证", base.get("reason", ""), key=args+"_reason")
-            if st.checkbox(f"已核对“{kind}”的动作和适用情境", key=args+"_ok"):
-                selected.append(dict(kind=kind, source=src, quote=quote, contrast=contrast,
-                                     action=action.strip(), reason=reason.strip()))
+            st.markdown("**好在哪里**")
+            blank = "原话里没有，请店长补充"
+            cue = st.text_input("看到什么情况", base.get("cue", ""), key=args+"_cue", placeholder=blank)
+            reason = st.text_input("为什么这样选 · 由店长写", base.get("reason", ""), key=args+"_reason", placeholder="例：顾客怕酸，所以先排除酸的")
+            if base.get("why"):
+                st.caption(f"可以参考员工说的“{base['why']}”，AI 挑的，不一定准。")
+            action = st.text_input("怎么做", base.get("action", ""), key=args+"_action")
+            proof = st.text_input("怎么确认有效", base.get("proof", ""), key=args+"_proof", placeholder=blank)
+            st.markdown("**拿来考人的题**")
+            names = [args + f"_ask{n}" for n in range(4)]
+            ask = base.get("ask") or skills.PRACTICES[kind]
+            for name, t in zip(names, (*ask["hire"], *ask["train"])):
+                ss.setdefault(name, t)
+            if st.button("按这个案例出题", key=args+"_make", icon=":material/auto_awesome:", disabled=not action.strip()):
+                with st.spinner("在本机出题…"):
+                    made = skills.questions(kind, base.get("scene", ""), cue.strip(), action, usable[src])
+                for name, t in zip(names, (*made["hire"], *made["train"])):
+                    ss[name] = t
+            tests = [st.text_area(label, key=name, height=80, max_chars=200) for label, name in zip(("面试 · 第一轮", "面试 · 第二轮，换个条件", "带教 · 第一轮", "带教 · 第二轮，换个条件"), names)]
+            if any(skills.leaks(t, action) for t in tests):
+                st.warning("题目里带出了做法，等于把答案告诉了对方，请改一下。")
+            if st.checkbox(f"已核对“{kind}”的做法和题目", key=args+"_ok"):
+                selected.append(dict(kind=kind, source=src, quote=quote, contrast=contrast, cue=cue.strip(), proof=proof.strip(),
+                                     action=action.strip(), reason=reason.strip(), ask=dict(hire=tests[:2], train=tests[2:])))
     manager = st.text_input("店长代号", placeholder="例 M09", key="skill_manager", max_chars=32)
     if st.button("发布试行标准", key="skill_publish", type="primary"):
         try:
-            v = skills.publish(db_path, day, manager, text, other, selected, origin)
+            v = skills.publish(db_path, day, manager, text, other, selected, origin,
+                               sample=source == "全天录音" and heard["sample"])
         except ValueError as e:
             st.error(str(e))
         else:
@@ -150,7 +181,7 @@ def practice(db_path, release, mode, locked_kind=None):
         if training:
             st.subheader("先看示范，再换个情境", anchor=False)
             st.text(f"{exercise['source']}　“{exercise['example']}”")
-            st.text(f"遇到类似情况　{exercise['criteria'][0]}\n可能的原因　{exercise['reason']}")
+            st.text(f"看到　{exercise['cue'] or '未写'}\n为什么　{exercise['reason']}\n怎么做　{exercise['criteria'][0]}")
             st.caption("开始后收起示范。先写处理办法，条件变化后再独立调整一次。")
         else:
             st.subheader("门店应变实操", anchor=False)

@@ -14,9 +14,11 @@ MONTH_FIELDS = ("日期", "员工", *METRICS)
 STATES = ("独立做到", "提醒后做到", "明确没做", "证据不足", "无机会")
 
 
-def location():
+def location(shop=""):
+    """每家店一个库，标准、复核、交班和名册都不会混。"""
     default = Path.home() / "Library/Application Support/CogTrace/retail.db"
     path = Path(os.environ.get("COGTRACE_RETAIL_DB", str(default)))
+    path = path.with_name(f"{path.stem}_{shop}{path.suffix}") if shop else path
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     return path
 
@@ -57,14 +59,14 @@ def read(data, fields):
     return rows
 
 
-def flow_input(data, day):
+def flow_input(data, day, hours=tuple(range(9, 19))):
     items = read(data, FLOW_FIELDS)
-    if len(items) != 10 or any(d != day or not re.fullmatch(r"0?9|1[0-8]", h) for d, h, _ in items):
-        raise ValueError(f"需要 {day} 当天 9 至 18 点共 10 行客流。")
+    if len(items) != len(hours) or any(d != day or not re.fullmatch(r"[0-9]{1,2}", h) or int(h) not in hours for d, h, _ in items):
+        raise ValueError(f"需要 {day} 当天 {hours[0]} 至 {hours[-1]} 点共 {len(hours)} 行客流。")
     flow = {int(h): f for d, h, f in items}
-    if len(flow) != 10:
+    if len(flow) != len(hours):
         raise ValueError("客流时段重复或遗漏，请每小时只填一行。")
-    return tuple(flow[h] for h in range(9, 19))
+    return tuple(flow[h] for h in hours)
 
 
 def sample(day, staff, today_sales=None):

@@ -22,22 +22,38 @@ def _csv(fields, rows):
     return stream.getvalue().encode("utf-8-sig")
 
 
-def samples(day):
+HOURS = tuple(range(9, 19))
+
+
+def samples(day, shop=None):
     """配套模拟小票与闭店盘点表。每一次调用都是同一份演示场景。"""
     products = [("P01", 30), ("P02", 8), ("P03", 3), ("P04", 18)]
     lines = []
     counts = (3, 6, 12, 16, 6, 7, 12, 14, 15, 5)
     staff = ("M01", "M01", "M01", "M01", "M03", "M01", "M01", "M05", "M05", "M05")
-    for hour, n in enumerate(counts, 9):
+    hours = HOURS
+    if shop:  # 各店换成自己的商品、时段和收银员；每六位进店的人大约开一张小票
+        hours = tuple(range(shop["open"], shop["close"]))
+        products = [(f"P{n:02d}", price) for n, (_, price) in enumerate(shop["goods"], 1)]
+        counts = [max(1, n // 6) for n in shop["flow"]]
+        tills = [p for p, v in shop["staff"].items() if v["cashier"]] or list(shop["staff"])
+        staff = [next((p for p in tills if h in shop["staff"][p]["fixed"]), tills[0]) for h in hours]
+    odd = f"S{hours[len(hours) // 3]:02d}01"  # 埋一张少收 2 元的小票
+    for hour, n in zip(hours, counts):
         for i in range(n):
             ticket = f"S{hour:02d}{i+1:02d}"
             stamp = f"{day} {hour:02d}:{i*60//n:02d}"
             sku, price = products[(hour + i) % len(products)]
-            paid = price - 2 if ticket == "S1201" else price
-            lines.append((ticket, 1, stamp, "销售", staff[hour-9], sku, 1, price, paid))
+            paid = price - 2 if ticket == odd else price
+            lines.append((ticket, 1, stamp, "销售", staff[hour-hours[0]], sku, 1, price, paid))
             if i == 1:
-                lines.append((ticket, 2, stamp, "销售", staff[hour-9], "P03", 2, 6, 6))
-    lines.append(("R01", 1, f"{day} 17:57", "退货", "M05", "P01", 1, 30, 30))
+                lines.append((ticket, 2, stamp, "销售", staff[hour-hours[0]], "P03", 2, 2 * products[2][1], 2 * products[2][1]))
+    lines.append(("R01", 1, f"{day} {hours[-2]:02d}:57", "退货", staff[-1], "P01", 1, products[0][1], products[0][1]))
+    if shop:
+        sold = {f"P{n:02d}": sum(r[6] * (1 if r[3] == "销售" else -1) for r in lines if r[5] == f"P{n:02d}") for n in range(1, 5)}
+        # 每行：闭店实盘、盘亏、预警线。P02 埋一处盘亏 2 件，P03 卖空
+        return _csv(RECEIPT_FIELDS, lines), _csv(STOCK_FIELDS, [(day, sku, name, sold[sku] + left + lost, 0, left, warn)
+                for (sku, _), (name, _), (left, lost, warn) in zip(products, shop["goods"], ((18, 0, 6), (6, 2, 6), (0, 0, 8), (26, 0, 8)))])
     # 独立给出实盘数量，不用计算出的账面数充当实盘。
     stock = [(day, "P01", "帆布袋", 40, 0, 18, 6),
              (day, "P02", "城市明信片", 30, 0, 6, 6),
@@ -87,15 +103,15 @@ def _money(row, key, where):
     return Decimal(row[key]).quantize(Decimal("0.01"))
 
 
-def _stamp(value, day, where):
+def _stamp(value, day, where, hours):
     try:
         stamp = datetime.fromisoformat(value)
     except ValueError:
         stamp = None
     if not stamp or not re.fullmatch(r"\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(:\d{2})?", value):
         raise ValueError(f"{where}的时间请按 YYYY-MM-DD HH:MM 填写，可含秒")
-    if stamp.date() != day or not 9 <= stamp.hour < 19:
-        raise ValueError(f"{where}不在 {day} 营业时段内（09:00 起，19:00 前）")
+    if stamp.date() != day or stamp.hour not in hours:
+        raise ValueError(f"{where}不在 {day} 营业时段内（{hours[0]:02d}:00 起，{hours[-1] + 1}:00 前）")
     return stamp.strftime("%H:%M:%S")
 
 
@@ -117,7 +133,7 @@ def _inventory(blob, day):
     return items
 
 
-def _tickets(blob, day, items):
+def _tickets(blob, day, items, hours):
     tickets, seen, details = {}, set(), []
     for where, row in _rows(blob, RECEIPT_FIELDS, "小票"):
         code, kind, sku = row["小票号"], row["类型"], row["SKU"]
@@ -129,7 +145,7 @@ def _tickets(blob, day, items):
             raise ValueError(f"{where}的 SKU 在库存表中不存在")
         if kind not in ("销售", "退货"):
             raise ValueError(f"{where}的类型请填销售或退货")
-        info = {"小票号": code, "时间": _stamp(row["时间"], day, where), "类型": kind, "员工": row["员工"]}
+        info = {"小票号": code, "时间": _stamp(row["时间"], day, where, hours), "类型": kind, "员工": row["员工"]}
         ticket = tickets.setdefault(code, {**info, "应收": Decimal(0), "实收": Decimal(0)})
         if any(ticket[k] != value for k, value in info.items()):
             raise ValueError(f"{where}与同一张小票的时间、类型或员工不一致")
@@ -144,18 +160,19 @@ def _tickets(blob, day, items):
     return sorted(tickets.values(), key=lambda x: x["时间"]), details
 
 
-def analyze(day, receipts=None, stocks=None):
+def analyze(day, receipts=None, stocks=None, shop=None):
     """两张表一并传入。两项均未传时才演示，导入失败时不回退到样例。"""
     demo = receipts is None and stocks is None
     if demo:
-        receipts, stocks = samples(day)
+        receipts, stocks = samples(day, shop)
     elif receipts is None or stocks is None:
         raise ValueError("请同时导入当日小票明细和库存快照")
+    hours = tuple(range(shop["open"], shop["close"])) if shop else HOURS
     items = _inventory(stocks, day)
-    tickets, details = _tickets(receipts, day, items)
+    tickets, details = _tickets(receipts, day, items, hours)
     # 不同营业日、不同文件、内置样例与导入副本均各自交班，不能沿用另一批的结论。
     batch = f"{day}:{demo}:{hashlib.sha256(receipts).hexdigest()}:{hashlib.sha256(stocks).hexdigest()}"
-    hourly, alerts, staff = [0] * 10, [], {}
+    hourly, alerts, staff = [0] * len(hours), [], {}
     due = net = Decimal("0.00")
     for t in tickets:
         due += t["应收"]
@@ -165,7 +182,7 @@ def analyze(day, receipts=None, stocks=None):
             alerts.append({"类型": "小票应实差", "对象": t["小票号"], "情况": f"{t['时间']} 差额 {t['差异']:+.2f} 元",
                            "建议": "核对折扣、支付流水与退款记录"})
         if t["类型"] == "销售":
-            hourly[int(t["时间"][:2]) - 9] += 1
+            hourly[int(t["时间"][:2]) - hours[0]] += 1
         person = staff.setdefault(t["员工"], {"员工": t["员工"], "销售单": 0, "退货单": 0, "净实收": Decimal(0)})
         person[t["类型"] + "单"] += 1
         person["净实收"] += t["实收"]
