@@ -1,0 +1,15 @@
+.venv/
+__pycache__/
+.DS_Store
+.Rhistory
+.env
+.streamlit/secrets.toml
+*.db
+*.sqlite*
+*.gguf
+*.wav
+*.mp3
+*.m4a
+cache/
+private/
+.claude/
