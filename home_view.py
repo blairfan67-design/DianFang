@@ -13,10 +13,11 @@ def render(con):
     old = next((r for r in store.standards(con) if r["approved_at"]), None)
     st.title("今天要做什么？")
     st.caption("选一个就行，其他的不用管。")
-    doors = [("hire", "我要招人", "一道实操题，看出五项能力", "可以用了" if ready else "依据有变，要重新批准" if old else "先总结一次经验才能用"),
+    state = "可以用了" if ready else "依据有变，要重新批准" if old else "先总结一次经验才能用"
+    doors = [("hire", "我要招人", "一道实操题，看出五项能力", state),
              ("learn", "我要总结经验", "拖进工作记录，找出哪一步做对了", "随时可用"),
-             ("train", "我要带新人", "用做成的事教新人", "还没做好")]
-    for col, (page, name, what, state) in zip(st.columns(3, gap="medium"), doors):
+             ("train", "我要带新人", "看懂一件，自己做一件", state)]
+    for col, (page, name, what, note) in zip(st.columns(3, gap="medium"), doors):
         with col:
-            st.button(f"**{name}**\n\n{what}\n\n{state}", key=f"door_{page}", width="stretch", disabled=page == "train", on_click=go, args=(page,))
+            st.button(f"**{name}**\n\n{what}\n\n{note}", key=f"door_{page}", width="stretch", on_click=go, args=(page,))
     st.button("查记录和依据", key="door_detail", type="tertiary", on_click=go, args=("detail",))

@@ -63,6 +63,10 @@ def connect():
     con.execute("CREATE TABLE IF NOT EXISTS reads(attempt INTEGER NOT NULL, round INTEGER NOT NULL, result TEXT NOT NULL, PRIMARY KEY(attempt, round))")
     con.execute("""CREATE TABLE IF NOT EXISTS reviews(
         attempt INTEGER NOT NULL, ability TEXT NOT NULL, verdict TEXT NOT NULL, reason TEXT, created_at TEXT NOT NULL)""")
+    # 新人练习和面试分开存。每一步交了就不能改；提示前后各留一份
+    con.execute("CREATE TABLE IF NOT EXISTS lessons(id INTEGER PRIMARY KEY, code TEXT NOT NULL, demo INTEGER NOT NULL, version INTEGER NOT NULL, points TEXT NOT NULL, created_at TEXT NOT NULL)")
+    con.execute("CREATE TABLE IF NOT EXISTS lesson_answers(lesson INTEGER NOT NULL, step INTEGER NOT NULL, text TEXT NOT NULL, result TEXT, created_at TEXT NOT NULL, PRIMARY KEY(lesson, step))")
+    con.execute("CREATE TABLE IF NOT EXISTS lesson_reviews(lesson INTEGER NOT NULL, step INTEGER NOT NULL, point TEXT NOT NULL, verdict TEXT NOT NULL, reason TEXT, created_at TEXT NOT NULL)")
     con.execute("CREATE TABLE IF NOT EXISTS disabled(segment_id TEXT PRIMARY KEY, created_at TEXT NOT NULL)")
     os.chmod(path, 0o600)
     return con
@@ -393,3 +397,53 @@ def delete_attempt(con, attempt):
     with con:
         for t, k in (("attempts", "id"), ("answers", "attempt"), ("reads", "attempt"), ("reviews", "attempt")):
             con.execute(f"DELETE FROM {t} WHERE {k}=?", (attempt,))
+
+
+def start_lesson(con, points, code=None, demo=False):
+    r = active_standard(con)
+    if not r:
+        raise ValueError("没有可用的做法，请先总结经验并批准")
+    with con:
+        n = con.execute("SELECT count(*) FROM lessons WHERE demo=0").fetchone()[0] + 1
+        return con.execute("INSERT INTO lessons(code, demo, version, points, created_at) VALUES(?,?,?,?,?)",
+                           (code or f"新人 {n}", int(demo), r["version"], json.dumps(points, ensure_ascii=False), time.strftime("%F %T"))).lastrowid
+
+
+def lessons(con):
+    return [{**dict(r), "points": json.loads(r["points"])} for r in con.execute("SELECT * FROM lessons ORDER BY id DESC")]
+
+
+def lesson_answers(con, lesson):
+    return {r["step"]: {**dict(r), "result": json.loads(r["result"]) if r["result"] else None}
+            for r in con.execute("SELECT * FROM lesson_answers WHERE lesson=? ORDER BY step", (lesson,))}
+
+
+def submit_lesson(con, lesson, step, text):
+    """交一步。只能往后交，交了不能改；跳过的提示也不能回头补。"""
+    if not text.strip():
+        raise ValueError("还没写")
+    done = lesson_answers(con, lesson)
+    if step not in (1, 2, 3, 4) or step <= max(done, default=0) or (step > 1 and 1 not in done) or (step == 4 and 3 not in done):
+        raise ValueError("这一步已经交过了")
+    with con:
+        con.execute("INSERT INTO lesson_answers VALUES(?,?,?,NULL,?)", (lesson, step, text.strip(), time.strftime("%F %T")))
+
+
+def save_lesson_read(con, lesson, step, result):
+    with con:
+        con.execute("UPDATE lesson_answers SET result=? WHERE lesson=? AND step=? AND result IS NULL", (json.dumps(result, ensure_ascii=False), lesson, step))
+
+
+def review_lesson(con, lesson, step, point, verdict, reason=""):
+    with con:
+        con.execute("INSERT INTO lesson_reviews VALUES(?,?,?,?,?,?)", (lesson, step, point, verdict, reason.strip() or None, time.strftime("%F %T")))
+
+
+def lesson_reviews(con, lesson):
+    return {(r["step"], r["point"]): dict(r) for r in con.execute("SELECT * FROM lesson_reviews WHERE lesson=? ORDER BY rowid", (lesson,))}
+
+
+def delete_lesson(con, lesson):
+    with con:
+        for t, k in (("lessons", "id"), ("lesson_answers", "lesson"), ("lesson_reviews", "lesson")):
+            con.execute(f"DELETE FROM {t} WHERE {k}=?", (lesson,))

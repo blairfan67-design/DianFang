@@ -8,6 +8,7 @@ import streamlit as st
 import approve_view
 import hire_view
 import home_view
+import train_view
 import ingest
 import logic
 import model
@@ -43,7 +44,7 @@ con = store.connect()
 store.seed(con)
 
 page = st.session_state.setdefault("page", "home")
-if page not in ("home", "answer", "result"):
+if page not in ("home", "answer", "result", "practice", "learned"):
     st.button("← 回首页", type="tertiary", key="back", on_click=home_view.go, args=("home",))
 if note := st.session_state.pop("note", None):
     st.success(note)
@@ -62,7 +63,7 @@ def mark(text, quotes):
 
 
 if page != "detail":
-    {"home": home_view.render, "hire": hire_view.render, "answer": hire_view.answer, "result": hire_view.result, "learn": quick_view.render}[page](con)
+    {"home": home_view.render, "hire": hire_view.render, "answer": hire_view.answer, "result": hire_view.result, "train": train_view.render, "practice": train_view.practice, "learned": train_view.learned, "learn": quick_view.render}[page](con)
     con.close()
     st.stop()
 

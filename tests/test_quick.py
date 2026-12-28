@@ -20,7 +20,7 @@ a = AppTest.from_file(str(ROOT / "app.py"), default_timeout=30).run()
 def ok(): assert not a.exception, a.exception
 def press(label): next(b for b in a.button if b.label.startswith(label)).click().run(); ok()
 door = lambda k: next(b for b in a.button if b.key == f"door_{k}")
-ok(); assert a.title[0].value == "今天要做什么？" and door("train").disabled and "先总结一次" in door("hire").label and not a.file_uploader
+ok(); assert a.title[0].value == "今天要做什么？" and "先总结一次" in door("train").label and "先总结一次" in door("hire").label and not a.file_uploader
 
 # 还没批准就点招人：只告诉他下一步去哪
 door("hire").click().run(); ok(); press("去总结经验"); assert a.title[0].value == "哪一步做对了？"
