@@ -54,6 +54,15 @@ def connect():
     for col in ("trials", "approved_by", "approved_at", "evidence_mark"):
         if col not in have:
             con.execute(f"ALTER TABLE standards ADD COLUMN {col} TEXT")
+    # 一次面试绑定当时的做法版本和分值；每一轮交了就不能再改
+    con.execute("""CREATE TABLE IF NOT EXISTS attempts(
+        id INTEGER PRIMARY KEY, code TEXT NOT NULL, demo INTEGER NOT NULL, task TEXT NOT NULL, version INTEGER NOT NULL,
+        weights TEXT NOT NULL, created_at TEXT NOT NULL)""")
+    con.execute("""CREATE TABLE IF NOT EXISTS answers(
+        attempt INTEGER NOT NULL, round INTEGER NOT NULL, choice TEXT, text TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY(attempt, round))""")
+    con.execute("CREATE TABLE IF NOT EXISTS reads(attempt INTEGER NOT NULL, round INTEGER NOT NULL, result TEXT NOT NULL, PRIMARY KEY(attempt, round))")
+    con.execute("""CREATE TABLE IF NOT EXISTS reviews(
+        attempt INTEGER NOT NULL, ability TEXT NOT NULL, verdict TEXT NOT NULL, reason TEXT, created_at TEXT NOT NULL)""")
     con.execute("CREATE TABLE IF NOT EXISTS disabled(segment_id TEXT PRIMARY KEY, created_at TEXT NOT NULL)")
     os.chmod(path, 0o600)
     return con
@@ -326,3 +335,61 @@ def remove(con, ids):
         for t in ("facts", "supplements", "outcomes"):
             con.execute(f"DELETE FROM {t} WHERE event_id NOT IN (SELECT event_id FROM events WHERE event_id IS NOT NULL)")
     standards(con)
+
+
+def start_attempt(con, task, weights, code=None, demo=False):
+    r = active_standard(con)
+    if not r:
+        raise ValueError("没有可用的做法，请先总结经验并批准")
+    if sum(weights.values()) != 100 or min(weights.values()) < 0:
+        raise ValueError("分值加起来要等于 100")
+    with con:
+        n = con.execute("SELECT count(*) FROM attempts WHERE demo=0").fetchone()[0] + 1
+        return con.execute("INSERT INTO attempts(code, demo, task, version, weights, created_at) VALUES(?,?,?,?,?,?)",
+                           (code or f"候选人 {n}", int(demo), task, r["version"], json.dumps(weights, ensure_ascii=False), time.strftime("%F %T"))).lastrowid
+
+
+def attempts(con):
+    """面试记录，按时间排，不按分数排。"""
+    return [{**dict(r), "weights": json.loads(r["weights"])} for r in con.execute("SELECT * FROM attempts ORDER BY id DESC")]
+
+
+def answers(con, attempt):
+    return {r["round"]: dict(r) for r in con.execute("SELECT * FROM answers WHERE attempt=? ORDER BY round", (attempt,))}
+
+
+def submit(con, attempt, rnd, choice, text):
+    """交一轮。必须按顺序交，交了不能改。"""
+    if not text.strip():
+        raise ValueError("还没写回复")
+    if rnd > 1 and not choice:
+        raise ValueError("还没选房间")
+    if rnd != len(answers(con, attempt)) + 1 or rnd > 3:
+        raise ValueError("这一轮已经交过了")
+    with con:
+        con.execute("INSERT INTO answers VALUES(?,?,?,?,?)", (attempt, rnd, choice, text.strip(), time.strftime("%F %T")))
+
+
+def reads(con, attempt):
+    return {r["round"]: json.loads(r["result"]) for r in con.execute("SELECT * FROM reads WHERE attempt=?", (attempt,))}
+
+
+def save_read(con, attempt, rnd, result):
+    with con:
+        con.execute("INSERT OR IGNORE INTO reads VALUES(?,?,?)", (attempt, rnd, json.dumps(result, ensure_ascii=False)))
+
+
+def review(con, attempt, ability, verdict, reason=""):
+    """面试官的判断。只追加，不覆盖 AI 原来的判断和之前的记录。"""
+    with con:
+        con.execute("INSERT INTO reviews VALUES(?,?,?,?,?)", (attempt, ability, verdict, reason.strip() or None, time.strftime("%F %T")))
+
+
+def reviews(con, attempt):
+    return {r["ability"]: dict(r) for r in con.execute("SELECT * FROM reviews WHERE attempt=? ORDER BY rowid", (attempt,))}
+
+
+def delete_attempt(con, attempt):
+    with con:
+        for t, k in (("attempts", "id"), ("answers", "attempt"), ("reads", "attempt"), ("reviews", "attempt")):
+            con.execute(f"DELETE FROM {t} WHERE {k}=?", (attempt,))

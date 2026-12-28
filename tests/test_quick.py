@@ -31,7 +31,7 @@ assert "2 件做成的事，都做了同一步：问清时间" in [s.value for s
 press("批准"); assert any("代号" in e.value for e in a.error) and not S.standards(con)
 next(x for x in a.text_input if x.label == "你的代号").input("M1"); press("批准")
 r = S.active_standard(con); assert r and r["trials"][0]["主管判断"] == "已知，不用问" and "没有逐条" in r["trials"][0]["说明"]
-assert a.title[0].value == "面试考什么？" and "问清时间" in [s.value for s in a.subheader]
+assert a.title[0].value == "招人" and any("问清时间" in c.value for c in a.caption)
 press("← 回首页"); assert "可以用了" in door("hire").label
 S.set_disabled(con, "乙-4", True); a.run(); assert "重新批准" in door("hire").label
 S.set_disabled(con, "乙-4", False)

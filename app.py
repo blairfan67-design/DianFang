@@ -6,6 +6,7 @@ import html
 import streamlit as st
 
 import approve_view
+import hire_view
 import home_view
 import ingest
 import logic
@@ -34,13 +35,15 @@ st.html("""<style>
 [class*="st-key-quick_"] [data-testid="stFileUploaderDropzone"]>*:not(:has(button)):not(button):not(input){display:none}
 [class*="st-key-quick_"] [data-testid="stFileUploaderDropzone"] button p{font-size:0}
 [class*="st-key-quick_"] [data-testid="stFileUploaderDropzone"] button p::after{content:"或者点这里选文件";font-size:1rem}
+[data-testid="InputInstructions"]{display:none}
+.bar{display:flex;height:14px;border-radius:7px;overflow:hidden;background:#e6ebea;margin:.4rem 0 .6rem}.bar i{display:block}
 mark{background:#ffe9a8;padding:0 .15em}
 </style>""")
 con = store.connect()
 store.seed(con)
 
 page = st.session_state.setdefault("page", "home")
-if page != "home":
+if page not in ("home", "answer", "result"):
     st.button("← 回首页", type="tertiary", key="back", on_click=home_view.go, args=("home",))
 if note := st.session_state.pop("note", None):
     st.success(note)
@@ -59,7 +62,7 @@ def mark(text, quotes):
 
 
 if page != "detail":
-    {"home": home_view.render, "hire": home_view.hire, "learn": quick_view.render}[page](con)
+    {"home": home_view.render, "hire": hire_view.render, "answer": hire_view.answer, "result": hire_view.result, "learn": quick_view.render}[page](con)
     con.close()
     st.stop()
 
