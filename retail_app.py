@@ -3,10 +3,12 @@ from datetime import date
 from hashlib import sha256
 from html import escape
 from pathlib import Path
+import sqlite3
 
 import streamlit as st
 
 import day_view
+import retail_data as data
 import retail_month as month
 import retail_pos as pos
 import retail_roster as roster
@@ -294,7 +296,7 @@ def default_month(day):
 
 
 def switch():
-    """换店时清掉上一家店的导入、草稿和作答，免得混在一起。"""
+    """换店时清掉上一家店的页面缓存、草稿和作答。"""
     keep = {"shop_pick": ss.shop_pick, "shop_section": ss.shop_section, "business_day": ss.business_day}
     ss.clear()
     ss.update(keep)
@@ -328,54 +330,55 @@ def shop_settings(db):
         n = ss.set_n + 1
         for k in ("capacity", "s_cap", "s_off", "set_open", "set_close", "set_cap"):
             ss.pop(k, None)
-        ss.update(away=[], imports={}, set_n=n, shop_message=done)
+        ss.update(away=[], set_n=n, shop_message=done)
         st.rerun()
 
 
-def change_date():
+def change_date(history=False):
+    if history:
+        ss.shop_date = ss.saved_day
+        ss.saved_day = None
     if ss.shop_date:
         ss.business_day = ss.shop_date
-        ss.imports = {}
+        ss.preview_demo = False
         ss.away = []
+        ss.pop("s_off", None)
         ss.upload_n += 1
 
 
-def data_sources(day):
+def data_sources(db, day, history):
     n = ss.upload_n
-    st.caption("每组独立替换，未替换的模块仍显示模拟数据。请使用获授权的脱敏 CSV，文件只在当前会话中读取。")
-    st.date_input("营业日期", value=day, key="shop_date", on_change=change_date,
-                  help="更换日期会清除本次导入的文件和请假设置。已保存的标准和月度复核仍在本机。")
+    a, b = st.columns(2)
+    a.date_input("营业日期", value=day, key="shop_date", on_change=change_date,
+                 help="换日后自动读取本店当天的记录。本日请假设置仅在当前页面临时使用。")
+    b.selectbox("已保存的营业日", history, index=None, placeholder="选择日期查看历史数据",
+                key="saved_day", disabled=not history, on_change=change_date, args=(True,))
+    if ss.saved:
+        st.caption("本店当天已保存　" + "　·　".join(f"{k} {ss.saved[k][0]}" for k in data.GROUPS if k in ss.saved))
+    st.caption("请使用获授权的脱敏 CSV。核对成功后保存到本机，替换本店所选营业日的同组数据。未导入的模块显示模拟数据。")
     samples = [month.encode(month.FLOW_FIELDS, [(day,h,f) for h,f in zip(shops.hours(ss.cfg), ss.cfg["flow"])]),
                *pos.samples(day, ss.cfg), default_month(day)]
     names = ("分时客流", "收银小票", "库存快照", "月度台账")
     for col, label, sample in zip(st.columns(4), names, samples):
         col.download_button(label+"样表", sample, f"模拟_{label}_{day}.csv", "text/csv", width="stretch")
-    opt = st.radio("要替换的数据", ("客流", "收银与库存", "月度台账"), horizontal=True, key="file_kind")
+    opt = st.radio("要替换的数据", data.GROUPS, horizontal=True, key="file_kind")
     indexes = {"客流":[0], "收银与库存":[1,2], "月度台账":[3]}[opt]
     files = [st.file_uploader(names[i], type="csv", key=f"input_{n}_{i}") for i in indexes]
     st.caption(f"客流覆盖 {ss.cfg['open']} 至 {ss.cfg['close'] - 1} 点。小票与库存必须同日成对导入。月度表每人每天一行，工时按整小时填，员工编号要和本店名册一致。")
     a,b = st.columns(2)
     if a.button("核对并应用", key="apply_source", type="primary", disabled=not all(files)):
         try:
-            values = [file.getvalue() for file in files]
-            if opt == "客流":
-                result = month.flow_input(values[0], day, shops.hours(ss.cfg))
-            elif opt == "收银与库存":
-                result = pos.analyze(day, *values, shop=ss.cfg)
-            else:
-                result = month.aggregate(values[0], day, ss.cfg["staff"])
-                ss.month_batch = sha256(values[0]).hexdigest()
-        except ValueError as e:
+            changed = data.save(db, day, ss.cfg, opt, [file.getvalue() for file in files])
+        except (ValueError, sqlite3.Error, OSError) as e:
             st.error(f"没有替换原数据。{e}")
         else:
-            ss.imports[opt] = result
+            ss.preview_demo = False
             ss.upload_n += 1
-            ss.shop_message = f"{opt}已通过格式核对，当前会话使用本次文件。"
+            ss.shop_message = (f"{day} · {opt}已保存到本店数据库。" if changed else f"{opt}与已存文件一致，没有重复写入。")
             st.rerun()
-    if b.button("恢复模拟数据", key="clear_imports"):
-        ss.imports = {}
+    if b.button("回到已存数据" if ss.preview_demo else "查看模拟数据", key="clear_imports", disabled=not ss.saved):
+        ss.preview_demo = not ss.preview_demo
         ss.upload_n += 1
-        ss.shop_message = "已恢复模拟客流、小票、库存和月度台账。保留店长已发布的标准和复核。"
         st.rerun()
 
 
@@ -387,15 +390,21 @@ def main():
     shop = ss.shop_pick = ss.shop_pick
     st.query_params["shop"] = shop
     db = month.location(shop)
+    data.prepare(db, shop)
     ss.cfg = shops.load(db, shop)
-    for k,v in dict(shop_section="overview", business_day=DEFAULT_DATE, capacity=ss.cfg["capacity"], minimum=2,
-                    away=[], imports={}, upload_n=0, set_n=0).items():
+    history = data.dates(db)
+    for k,v in dict(shop_section="overview", business_day=history[0] if history else DEFAULT_DATE,
+                    capacity=ss.cfg["capacity"], minimum=2,
+                    away=[], preview_demo=False, upload_n=0, set_n=0).items():
         ss.setdefault(k,v)
-    section, day, inputs = ss.shop_section, ss.business_day, ss.imports
+    section, day = ss.shop_section, ss.business_day
     if ss.get("skill_live"):
         with st.container(key="shop_card_assess"):
             teaching.render(day,db,shop)
         return
+    inputs, ss.saved, errors = data.load(db, day, ss.cfg)
+    ss.imports = inputs = {} if ss.preview_demo else inputs
+    ss.month_batch = ss.saved.get("月度台账", ("",""))[1]
     release = skills.current(db)
     mode = "模拟经营数据" if not inputs else "部分导入" if len(inputs)<3 else "文件导入"
     st.html(f"""<div class="shopbar"><div class="shopname"><span class="shoplogo">方</span>
@@ -409,6 +418,11 @@ def main():
         st.title(SECTIONS[section][0], anchor=False)
     if msg := ss.pop("shop_message",None):
         st.success(msg)
+    if ss.preview_demo:
+        st.info("正在查看模拟数据。已存数据仍在，展开下方导入区可切回。")
+    elif errors:
+        for kind, error in errors.items():
+            st.error(f"{kind}仍在本机，但无法使用。{error} 当前该模块显示模拟数据。")
     if inputs:
         st.caption("　·　".join(f"{key} {'已导入' if key in inputs else '模拟'}" for key in ("客流","收银与库存","月度台账"))
                    + "　·　员工名册为" + ("店长填写" if ss.cfg["own"] else "模拟") + "")
@@ -443,7 +457,7 @@ def main():
             shop_settings(db)
     if section not in ("talent", "day"):
         with st.expander("切换营业日 · 下载样表与导入数据"):
-            data_sources(day)
+            data_sources(db,day,history)
     st.caption("四家店各用各的标准、时间和名册　·　本机试用　·　排班待店长确认　·　收银与库存只读核对　·　未接入企业系统")
 
 
