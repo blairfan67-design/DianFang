@@ -7,6 +7,7 @@ import hashlib
 import streamlit as st
 
 import ingest
+import logic
 import model
 import store
 
@@ -128,7 +129,107 @@ def import_panel():
 
 import_panel()
 
-left, right = st.columns(2, gap="large")
+def review_facts(event, out, seconds):
+    """模型结果做成可勾选、可修改的表。引用对不上原文的不能采用。"""
+    items = [{**f, "found_by": "AI 提取", "note": "" if f["quote_ok"] else "原文里找不到这句，不能采用"} for f in out["facts"]]
+    for f in items:
+        f["note"] = f["note"] or "；".join(w.split("：", 1)[1] for w in out["warnings"] if f["quote"] and f"“{f['quote']}”" in w)
+    items += [{**m, "quote_ok": True, "found_by": "程序补列", "note": "AI 漏了，请核对"} for m in out["missed"]]
+    st.subheader("提取到的动作")
+    for u in out["unclear"]:
+        st.warning(f"{u['source']}：“{u['quote']}”只说明登记过，员工做了什么还不知道。请在下面补充。")
+    picked = []
+    if items:
+        st.caption("请主管核对：勾选要采用的，状态和动作可以直接改。")
+        base = [{"采用": f["quote_ok"] and f["found_by"] == "AI 提取", "状态": f["state"], "动作": f["action"],
+                 "原文引用": f["quote"], "请核对": f["note"], "片段": f["source"]} for f in items]
+        edited = st.data_editor(base, key=f"facts_{event}_{out['run']}", hide_index=True, width="stretch",
+                                disabled=["原文引用", "请核对", "片段"],
+                                column_order=["采用", "状态", "动作", *(["请核对"] if any(f["note"] for f in items) else []), "原文引用", "片段"], column_config={
+            "采用": st.column_config.CheckboxColumn(width=60),
+            "状态": st.column_config.SelectboxColumn(options=store.STATES, required=True, width=95),
+            "动作": st.column_config.TextColumn(required=True, width=170), "原文引用": st.column_config.TextColumn(width=170),
+            "请核对": st.column_config.TextColumn(width=170)})
+        picked = [{**f, "action": e["动作"] or "", "state": e["状态"], "model_action": f["action"], "model_state": f["state"]}
+                  for f, e in zip(items, edited) if e["采用"]]
+    else:
+        st.info("没有找到可引用的动作。")
+    if out["corrected"]:
+        with st.expander(f"程序改正了 AI 的 {len(out['corrected'])} 处判断"):
+            for c in out["corrected"]:
+                st.text(c)
+    st.caption(f"用时 {seconds} 秒 · {model.MODEL} · 本机")
+    if items and st.button(f"确认采用 {len(picked)} 条", type="primary", disabled=not picked):
+        try:
+            store.confirm(con, event, picked)
+        except ValueError as e:
+            st.error(f"没有保存：{e}")
+        else:
+            del st.session_state.runs[event]
+            st.session_state.note = f"{event} 已确认 {len(picked)} 条动作"
+            st.rerun()
+
+
+def show_confirmed(event):
+    facts, stale = store.facts(con, event)
+    if not facts:
+        return
+    st.subheader("主管已确认的动作")
+    if stale:
+        st.warning("确认之后材料有改动，这些结论可能不成立。请重新提取并确认。")
+    for f in facts:
+        with st.container(border=True):
+            st.markdown(f"**{STATE_LABEL[f['state']]}**")
+            st.text(f["action"])
+            changed = f["found_by"] == "AI 提取" and (f["action"], f["state"]) != (f["model_action"], f["model_state"])
+            st.caption(f"{f['id']} · {f['source']}：“{f['quote']}” · {f['found_by']}{'，主管改过' if changed else ''}")
+
+
+def supplement_panel(event, ask):
+    """先让主管自由回答，想不起来再看可能的措施。补充和原始证据分开放。"""
+    done = store.supplements(con, event)
+    if not (ask or done):
+        return
+    st.subheader("主管补充")
+    for s in done:
+        with st.container(border=True):
+            st.text(s["text"] if s["basis"] != "不清楚" else "主管也不清楚，缺口保留")
+            st.caption({"仅为建议": "只是建议，不代表员工做过", "不清楚": "暂存，不能用来归纳规则"}.get(s["basis"], f"依据：{s['basis']}") + " · 不算原始证据")
+            if st.button("撤回", key=f"undo_{s['id']}"):
+                store.withdraw(con, s["id"])
+                st.rerun()
+    if not ask:
+        return
+    st.markdown("**想请你补一句**")
+    st.text(ask)
+    turn = f"{event}_{len(done)}"
+    answer = st.text_area("你的回答", key=f"answer_{turn}", placeholder="写你知道的具体做法。不知道就空着，下面选“不清楚”")
+    options = st.session_state.setdefault("options", {})
+    chosen = []
+    if turn not in options and st.button("想不起来？查看可能措施", key=f"hint_{turn}"):
+        try:
+            with st.spinner("本机模型分析中…"):
+                options[turn] = model.suggest(store.segments(con, event))[0]
+            st.rerun()
+        except model.ModelUnavailable as e:
+            st.error(str(e))
+    if turn in options:
+        st.caption("以下是 AI 猜的，不是证据。做过的才勾选，文字可以改。没勾选不等于没做。")
+        table = st.data_editor([{"做过": False, "措施": o} for o in options[turn]], key=f"options_{turn}", hide_index=True, width="stretch")
+        chosen = [r["措施"] for r in table if r["做过"]]
+    basis = st.selectbox("你是怎么知道的", store.BASES, index=None, placeholder="请选择", key=f"basis_{turn}")
+    if st.button("提交补充", key=f"submit_{turn}"):
+        try:
+            store.supplement(con, event, ask, [answer, *chosen], basis)
+        except ValueError as e:
+            st.error(str(e))
+        else:
+            st.session_state.note = "已记下，缺口保留" if basis == "不清楚" else "补充已保存，和原始证据分开存放"
+            st.rerun()
+
+
+runs = st.session_state.setdefault("runs", {})
+left, right = st.columns([2, 3], gap="large")
 with left:
     events = store.event_ids(con)
     titles = {}
@@ -139,38 +240,39 @@ with left:
     go = st.button("提取动作", type="primary")
     originals = st.container()
 
-out = None
+segs, mark_now = store.segments(con, event), store.fingerprint(con, event)
 if go:
     with right, st.spinner("本机模型分析中…"):
         try:
-            out, timing = model.extract(store.segments(con, event))
+            got, timing = model.extract(segs)
+            st.session_state.count = st.session_state.get("count", 0) + 1
+            runs[event] = {**got, "run": st.session_state.count, "秒": timing["秒"], "材料": mark_now}
         except model.ModelUnavailable as e:
             st.error(str(e))
+if event in runs and runs[event]["材料"] != mark_now:  # 材料变了，旧结果作废
+    del runs[event]
+out = runs.get(event)
+confirmed, _ = store.facts(con, event)
 
 with originals:
+    shown = out["facts"] if out else confirmed
     for r in store.rows(con, event):
-        quotes = [f["quote"] for f in out["facts"] if f["quote_ok"] and f["source"] == r["id"]] if out else []
+        quotes = [f["quote"] for f in shown if f.get("quote_ok", True) and f["source"] == r["id"]]
         with st.container(border=True):
             st.markdown(f"**{html.escape(r['role'])}**　{mark(r['text'], quotes)}", unsafe_allow_html=True)
             if r["result"]:
                 st.write("结果：", r["result"])
             st.caption(f"{r['id']} · {r['channel']} · {r['origin']} · 出处：{r['source'].split('｜')[0]}")
 
-if out:
-    with right:
-        st.subheader("提取到的动作")
-        if not out["facts"]:
-            st.info("没有找到可引用的动作。")
-        for f in out["facts"]:
-            with st.container(border=True):
-                st.markdown(f"**{STATE_LABEL[f['state']]}**　{f['action']}")
-                st.caption(f"{f['source']}：“{f['quote']}”" if f["quote_ok"] else "引用未通过：原文里找不到这句话，请人工核对")
-        for w in out["warnings"]:
-            st.warning(w)
-        st.write("最终是否送达：", out["final_delivery"] or "没有记录")
-        if out["question"]:
-            st.write("建议追问：", out["question"])
-        st.caption(f"用时 {timing['秒']} 秒 · {model.MODEL} · 本机")
+with right:
+    if out:
+        review_facts(event, out, out["秒"])
+    else:
+        show_confirmed(event)
+    # 问题由材料决定：没跑过模型时，程序也能指出“只写了已处理”这类缺口
+    gap = [{"source": s["id"], "quote": c} for s in segs if logic.who(s) != "客户" for c in logic.vague(s["text"])]
+    ask = out["question"] if out else logic.question(confirmed, gap, None) if confirmed or gap else None
+    supplement_panel(event, ask)
 
 st.divider()
 a, b = st.columns(2, gap="large")

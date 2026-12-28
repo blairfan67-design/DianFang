@@ -15,7 +15,7 @@ shown = [m.value for m in a.markdown]
 assert sum(t in s for s in shown for t in ("换货已处理", "那就第二款吧", "您最晚周几需要", "你应该先查库存")) == 4
 
 def save(text, src, use="案例"):
-    box("用途").select(use); a.text_input[0].input(src); a.text_area[0].input(text); press("保存")
+    box("用途").select(use); a.text_input[0].input(src); next(x for x in a.text_area if x.label == "原文").input(text); press("保存")
     assert not a.exception, a.exception
     return [s.value for s in a.success] + [e.value for e in a.error]
 

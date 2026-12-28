@@ -1,5 +1,6 @@
 """片段的保存与归并。每个片段都带来源；归到哪件事由人决定，程序不自动合并。"""
 import csv
+import hashlib
 import os
 import pathlib
 import re
@@ -10,6 +11,8 @@ ROOT = pathlib.Path(__file__).parent
 CHANNELS = ["台账", "微信", "录音稿", "对话", "其他"]
 ROLES = ["员工", "客户", "主管", "记录", "登记", "不清楚"]
 USES = ["案例", "练习", "排除"]
+STATES = ["做了", "明确没做", "计划", "指导", "自述"]
+BASES = ["本人在场", "查阅资料", "员工说明", "仅为建议", "不清楚"]
 # D10 七行的归并结果，按方案 S2 人工核定
 D10_EVENTS = {"台账甲": "E01", "对话乙": "E02", "对话丙": "E03"}
 
@@ -31,6 +34,15 @@ def connect():
         id TEXT PRIMARY KEY, event_id TEXT, channel TEXT NOT NULL, role TEXT NOT NULL,
         text TEXT NOT NULL, result TEXT, use TEXT NOT NULL, origin TEXT NOT NULL,
         source TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL)""")
+    # 主管确认过的原始证据。每条都必须能在原文里逐字找到
+    con.execute("""CREATE TABLE IF NOT EXISTS facts(
+        event_id TEXT NOT NULL, id TEXT NOT NULL, source TEXT NOT NULL, quote TEXT NOT NULL,
+        action TEXT NOT NULL, state TEXT NOT NULL, found_by TEXT NOT NULL, model_action TEXT, model_state TEXT,
+        materials TEXT NOT NULL, confirmed_at TEXT NOT NULL, PRIMARY KEY(event_id, id))""")
+    # 主管补充单独存，永远不算原始证据
+    con.execute("""CREATE TABLE IF NOT EXISTS supplements(
+        id INTEGER PRIMARY KEY, event_id TEXT NOT NULL, question TEXT NOT NULL, text TEXT NOT NULL,
+        basis TEXT NOT NULL, withdrawn INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL)""")
     os.chmod(path, 0o600)
     return con
 
@@ -130,3 +142,56 @@ def segments(con, event_id):
         if r["result"]:
             out.append({"id": f"{r['id']}结果", "role": "结果", "text": r["result"]})
     return out
+
+
+def fingerprint(con, event_id):
+    """材料的指纹。确认之后材料有增减或改动，就能发现确认已经过期。"""
+    return hashlib.sha256(repr(segments(con, event_id)).encode()).hexdigest()[:16]
+
+
+def confirm(con, event_id, items):
+    """保存主管勾选的动作，替换这件事上一次的确认。有一条不合格就全部不存。"""
+    text = {r["id"]: r["text"] for r in rows(con, event_id) if r["use"] == "案例"}
+    for f in items:
+        if not f["quote"].strip() or f["quote"] not in text.get(f["source"], ""):
+            raise ValueError(f"{f['source']} 的引用在原文里找不到：“{f['quote']}”")
+        if not f["action"].strip():
+            raise ValueError("动作不能为空")
+        if f["state"] not in STATES:
+            raise ValueError("状态不在可选范围内")
+    mark, now = fingerprint(con, event_id), time.strftime("%F %T")
+    with con:
+        con.execute("DELETE FROM facts WHERE event_id=?", (event_id,))
+        con.executemany("INSERT INTO facts VALUES(?,?,?,?,?,?,?,?,?,?,?)", [
+            (event_id, f"{event_id}-C{n}", f["source"], f["quote"], f["action"].strip(), f["state"], f["found_by"],
+             f.get("model_action"), f.get("model_state"), mark, now) for n, f in enumerate(items, 1)])
+    return len(items)
+
+
+def facts(con, event_id):
+    """返回 (确认过的动作, 是否过期)。"""
+    got = [dict(r) for r in con.execute("SELECT * FROM facts WHERE event_id=? ORDER BY rowid", (event_id,))]
+    return got, bool(got) and got[0]["materials"] != fingerprint(con, event_id)
+
+
+def supplement(con, event_id, question, texts, basis):
+    """存主管补充。选“不清楚”时只记下问过，缺口保留。"""
+    texts = [t.strip() for t in texts if t and t.strip()]
+    if basis not in BASES:
+        raise ValueError("请选择依据")
+    if basis == "不清楚":
+        texts = ["不清楚"]
+    if not texts:
+        raise ValueError("请写下员工做了什么；不知道就把依据选成“不清楚”")
+    with con:
+        con.executemany("INSERT INTO supplements(event_id, question, text, basis, created_at) VALUES(?,?,?,?,?)",
+                        [(event_id, question, t, basis, time.strftime("%F %T")) for t in dict.fromkeys(texts)])
+
+
+def supplements(con, event_id):
+    return [dict(r) for r in con.execute("SELECT * FROM supplements WHERE event_id=? AND withdrawn=0 ORDER BY id", (event_id,))]
+
+
+def withdraw(con, sid):
+    with con:
+        con.execute("UPDATE supplements SET withdrawn=1 WHERE id=?", (sid,))
