@@ -67,7 +67,7 @@ def flow_input(data, day):
     return tuple(flow[h] for h in range(9, 19))
 
 
-def sample(day, staff):
+def sample(day, staff, today_sales=None):
     rows = []
     for n, (who, person) in enumerate(staff.items()):
         for i in range(1, day.day + 1):
@@ -78,6 +78,8 @@ def sample(day, staff):
             actual = plan - int(n == 1 and i in (5, 19))
             sales = (17 + (i + n) % 13) if person["cashier"] else 0
             mistakes = int(bool(sales) and (i + 3*n) % 17 == 0)
+            if d == day and today_sales is not None:
+                sales, mistakes = today_sales.get(who, 0), 0
             course = int(i in (3, 12, 23))
             rows.append([d, who, plan, actual, sales, mistakes, course, int(course and (n % 2 == 0 or i != 12))])
     return encode(MONTH_FIELDS, rows)

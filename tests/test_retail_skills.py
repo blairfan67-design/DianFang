@@ -77,6 +77,8 @@ with tempfile.TemporaryDirectory() as temp:
         for reply in ("核对同事权限，再分流。", "备用台不可用，协调支援。"):
             app.text_area[0].input(reply)
             click("提交本轮回答")
+        assert not app.radio and not any(a["action"] in line.value for line in app.text)
+        click("店长开始复核")
         assert any(a["action"] in line.value for line in app.text)
         click("保存复核")
         assert app.error
@@ -101,6 +103,7 @@ with tempfile.TemporaryDirectory() as temp:
     click("发布试行标准")
     latest = s.current(path)
     assert not latest["sample"] and latest["version"] == 2 and len(latest["items"]) == 1
+    assert [log["action"] for log in s.recent(path)] == [a["action"]] * 2
     fails(s.review, path, 2, "收银复核", "hire", ["甲","乙"], s.VERDICTS[:2], "原因", "M")
     con = sqlite3.connect(path)
     assert con.execute("SELECT version, mode FROM skill_reviews ORDER BY id").fetchall() == [(1, "hire"), (1, "train")]

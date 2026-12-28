@@ -11,6 +11,10 @@ SECTIONS = ("提炼标准", "招聘实操", "举一反三")
 
 def render(day, db_path):
     ss = st.session_state
+    if active := ss.get("skill_live"):
+        # 作答中隐藏示范、观察点和其他模块，并固定出题时的版本。
+        practice(db_path, *active)
+        return
     if ss.get("skill_open") in SECTIONS:
         ss.skill_section = ss.pop("skill_open")
     section = st.radio("收银服务岗", SECTIONS, horizontal=True, key="skill_section")
@@ -30,6 +34,15 @@ def render(day, db_path):
                     st.text(f"{item['source']}　“{item['quote']}”\n理由待核实　{item['reason']}")
                     if other := item.get("contrast"):
                         st.text(f"{other} 对照　{release['contrasts'][other]}")
+            if logs := skills.recent(db_path):
+                with st.expander("回看最近的实操与带教复核"):
+                    for log in logs:
+                        label = "面试" if log["mode"] == "hire" else "带教"
+                        st.markdown(f"**{label} #{log['id']}　·　{log['kind']}　·　第 {log['version']} 版**")
+                        st.text(f"当时的做法　{log['action']}")
+                        for prompt, answer, verdict in zip(log["prompts"], log["answers"], log["verdicts"]):
+                            st.text(f"{prompt}\n{verdict}　{answer}")
+                        st.text(f"复核人 {log['reviewer']}　{log['note']}")
         build(day, db_path)
     elif not release:
         st.info("请先在“提炼标准”里核对并发布至少一条做法。")
@@ -117,7 +130,7 @@ def build(day, db_path):
             st.rerun()
 
 
-def practice(db_path, release, mode):
+def practice(db_path, release, mode, locked_kind=None):
     ss, v = st.session_state, release["version"]
     kinds = [x["kind"] for x in release["items"]]
     focus = ss.pop("skill_focus", None)
@@ -126,7 +139,7 @@ def practice(db_path, release, mode):
         ss[key] = focus
     elif focus:
         st.info("本版尚未覆盖指定行为，请先核对可用的练习。")
-    kind = st.radio("选一项练习", kinds, key=key, horizontal=True)
+    kind = locked_kind or st.radio("选择观察项", kinds, key=key, horizontal=True)
     exercise = skills.exercise(release, kind, mode)
     training = mode == "train"
     name = f"skill_run_{v}_{mode}_{kind}"
@@ -144,6 +157,7 @@ def practice(db_path, release, mode):
             st.write("先问如何处理，再改变一个条件。两轮完成后，由面试官结合原话核对。")
         if st.button("开始独立练习" if training else "开始实操", key=prefix+"_start", type="primary"):
             run["started"] = True
+            ss.skill_live = (release, mode, kind)
             st.rerun()
         return
     if len(answers) < 2:
@@ -160,6 +174,17 @@ def practice(db_path, release, mode):
             else:
                 answers.append(response.strip())
                 st.rerun()
+        if st.button("放弃本次作答", key=prefix+"_cancel", type="tertiary"):
+            ss[name] = {"answers": [], "started": False, "n": run["n"] + 1}
+            ss.pop("skill_live", None)
+            ss.skill_open = "举一反三" if training else "招聘实操"
+            st.rerun()
+        return
+    if not run.get("handed"):
+        st.subheader("两轮已完成，请把设备交还店长", anchor=False)
+        if st.button("店长开始复核", type="primary", key=prefix+"_review"):
+            run["handed"] = True
+            st.rerun()
         return
     if run.get("saved"):
         st.success(f"已在本机保存第 {run['saved']} 条复核 · 试行第 {v} 版")
@@ -186,4 +211,12 @@ def practice(db_path, release, mode):
                 st.rerun()
     if st.button("换人重新开始", key=prefix+"_restart"):
         ss[name] = {"answers": [], "started": False, "n": run["n"] + 1}
+        ss.pop("skill_live", None)
+        ss.skill_open = "举一反三" if training else "招聘实操"
+        ss.skill_focus = kind
+        st.rerun()
+    if run.get("saved") and st.button("返回店长工作台", key=prefix+"_back", type="tertiary"):
+        ss[name] = {"answers": [], "started": False, "n": run["n"] + 1}
+        ss.pop("skill_live", None)
+        ss.shop_section = "overview"
         st.rerun()

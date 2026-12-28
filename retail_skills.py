@@ -17,7 +17,7 @@ KINDS = ("高峰分流", "收银复核")
 PRACTICES = {
     "高峰分流": {
         "source": "R2", "contrast": "C1", "quote": "我呼叫有收银权限的同事开备用台，再引导顾客分队",
-        "action": "发现队伍持续增长，先确认有授权的支援人员和可用柜台，再分流并观察队长变化。",
+        "action": "发现队伍持续增长，先确认有授权的支援人员和可用柜台，再分流并观察排队人数变化。",
         "reason": "柜台和收银权限都具备时，分流才可能缩短等待。人手不足时要另找办法。",
         "hire": ("午市刚开始，唯一开放的柜台已排了 9 人，隔壁台空着。请演示接下来一分钟怎么处理。",
                  "能赶来的同事只有理货权限。你的安排要怎么变？"),
@@ -63,7 +63,7 @@ def check(records, contrasts, item):
     if status(raw) or status(quote) or len(quote) < 3:
         raise ValueError("这条记录不足以说明具体动作，请补充经过或暂不采用。")
     # 即使模型截去“没”字，也不能把否定、计划或建议变为实绩。
-    if re.search(r"没有|没(?!有)|未曾|未[查核开通做向按]|打算|准备|计划|应该|下次|建议", raw):
+    if re.search(r"没|未曾|未[查核开通做向按]|打算|准备|计划|应该|下次|建议", raw):
         raise ValueError("记录涉及否定、计划或建议。请把已做的动作拆成独立记录并核实。")
     contrast = item.get("contrast", "")
     if contrast and (contrast not in contrasts or status(contrasts[contrast])):
@@ -162,3 +162,14 @@ def review(db_path, version, kind, mode, answers, verdicts, note, reviewer):
                     prompts=PRACTICES[kind][mode])
         return con.execute("INSERT INTO skill_reviews(version,kind,mode,content) VALUES(?,?,?,?)",
                            (version, kind, mode, json.dumps(data, ensure_ascii=False))).lastrowid
+
+
+def recent(db_path):
+    """回看最近复核时，查找作答对应的版本，避免套用后来的标准。"""
+    with closing(_db(db_path)) as con:
+        rows = con.execute("""SELECT r.id, r.version, r.mode, r.kind, r.content, v.content
+                            FROM skill_reviews r JOIN skill_versions v ON v.version=r.version
+                            ORDER BY r.id DESC LIMIT 10""")
+        return [dict(id=i, version=v, mode=mode, kind=k, **json.loads(answer),
+                     action=next(x["action"] for x in json.loads(release)["items"] if x["kind"] == k))
+                for i, v, mode, k, answer, release in rows]
