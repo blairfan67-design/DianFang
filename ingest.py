@@ -184,6 +184,10 @@ def label(segs, progress=lambda done: None):
     return labels, round(secs, 1)
 
 
+# 开头就写明换了一位客户或换了一件事，不用 AI 猜
+NEXT = re.compile(r"(然后|后来|接着)?(还有|另|又来了?|下|第[二三四五六七八九十])(外)?(有)?一?(位|个|名)(客户|顾客|客人|租客|住户)|(另|还有|第[二三四五六七八九十])(外)?一?件事")
+
+
 def draft(name, segs, labels, is_table, known_texts=()):
     """合成草稿行。文件里写明的信息优先于模型的判断；凡是靠猜的都写进“请核对”。"""
     by_name = {}
@@ -214,7 +218,7 @@ def draft(name, segs, labels, is_table, known_texts=()):
         if s["group"]:
             event = groups.setdefault(s["group"], len(groups) + 1)
         else:
-            if use == "案例" and (l["新事"] or n == 0):
+            if use == "案例" and (l["新事"] or n == 0 or NEXT.match(s["text"])):
                 n += 1
             event = max(n, 1)
             if is_table and k and use == "案例":
@@ -226,7 +230,7 @@ def draft(name, segs, labels, is_table, known_texts=()):
             check.append("库里已有同样的话，默认不存")
         rows.append({"保存": not dup, "事件": event, "说话人": role, "原文": s["text"], "结果": s["result"], "用途": use,
                      "渠道": channel_of(name, s, is_table), "请核对": "；".join(check),
-                     "出处": f"{name} 第 {s['line']} 行", "_原文": s["text"], "_说话人": s["speaker"]})
+                     "出处": f"{name} {s['at']}" if s.get("at") else f"{name} 第 {s['line']} 行", "_原文": s["text"], "_说话人": s["speaker"], **({"_转写": s["heard"]} if "heard" in s else {})})
     # 事件重新编号：只有闲聊或练习的组不占号，后面的号连续
     order = {}
     for r in rows:

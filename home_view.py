@@ -20,4 +20,6 @@ def render(con):
     for col, (page, name, what, note) in zip(st.columns(3, gap="medium"), doors):
         with col:
             st.button(f"**{name}**\n\n{what}\n\n{note}", key=f"door_{page}", width="stretch", on_click=go, args=(page,))
-    st.button("查记录和依据", key="door_detail", type="tertiary", on_click=go, args=("detail",))
+    a, b, _ = st.columns([1, 1, 4])
+    a.button("查记录和依据", key="door_detail", type="tertiary", on_click=go, args=("detail",))
+    b.button("开场检查", key="check", type="tertiary", on_click=go, args=("check",))

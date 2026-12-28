@@ -2,9 +2,11 @@
 import hashlib
 import html
 import json
+import time
 
 import streamlit as st
 
+import asr
 import ingest
 import insight
 import model
@@ -26,8 +28,11 @@ def render(con):
     q = st.session_state.setdefault("q", {})
     st.title("哪一步做对了？")
     if "events" not in q:
+        if "heard" in q:
+            check_heard(con, q)
+            return
         if "rows" not in q:
-            st.caption("把工作记录拖进来，剩下的交给 AI。Excel、CSV、Word、TXT 都可以。")
+            st.caption("把工作记录拖进来，剩下的交给 AI。Excel、CSV、Word、TXT、录音都可以。")
             take_files(con, q)
             return
         if not ask_people(con, q):
@@ -37,41 +42,103 @@ def render(con):
 
 
 def take_files(con, q):
-    files = st.file_uploader("工作记录", type=ingest.TYPES, accept_multiple_files=True, label_visibility="collapsed",
-                             key=f"quick_{st.session_state.get('q_drop_n', 0)}")
+    n = st.session_state.get("q_drop_n", 0)
+    files = st.file_uploader("工作记录", type=ingest.TYPES + asr.TYPES, accept_multiple_files=True, label_visibility="collapsed", key=f"quick_{n}")
     st.caption("只在这台电脑上处理。请先去掉客户姓名和电话。")
-    if not files:
+    voice = st.audio_input("懒得写？直接说一段，五分钟以内", key=f"voice_{n}") if not asr.missing() else None
+    if not asr.missing():
+        st.caption("录到别人说话，要先征得同意。录音用完就删，只留文字。")
+    if not files and not voice:
         if st.button("没有文件？先用示例看看"):
             q["events"], q["note"], q["asked"] = ["E01", "E02", "E03"], ["用的是官方模拟记录，不是真实案例"], 0
             st.rerun()
         return
-    box, rows, notes, base = st.empty(), [], [], 0
-    known = {r["text"] for r in store.rows(con)}
-    try:
-        for f in files:
-            box.progress(0.1, f"正在读 {f.name}…")
-            try:
-                raw = ingest.read(f.name, f.getvalue())
-            except ingest.Unreadable as e:
-                notes.append(f"{f.name} 没有读取：{e}")
+    box, parts, notes = st.empty(), [], []
+    todo = [(f.name, f) for f in files] + ([(f"录音 {time.strftime('%m-%d %H:%M')}.wav", voice)] if voice else [])
+    for name, f in todo:
+        box.progress(0.1, f"正在{'听' if is_audio(name) else '读'} {name}…")
+        try:
+            if is_audio(name):
+                wav, segs = asr.listen(f.getvalue(), store.db_path().parent)
+                parts.append({"name": name, "wav": wav, "segs": segs})
                 continue
-            if raw.get("note"):
-                notes.append(raw["note"])
-            table = "header" in raw
+            raw = ingest.read(name, f.getvalue())
+        except (ingest.Unreadable, asr.Unheard) as e:
+            notes.append(f"{name} 没有读取：{e}")
+            continue
+        if raw.get("note"):
+            notes.append(raw["note"])
+        table = "header" in raw
+        try:
             if table:
                 cols, _ = ingest.guess_columns(raw)
-                notes.append(f"{f.name}：把“{cols['原文']}”当作经过，" + (f"“{cols['结果']}”当作结果" if cols["结果"] != ingest.NONE else "没找到写结果的列"))
-                segs = ingest.split_table(raw, cols)
-            else:
-                segs = ingest.split_lines(raw["lines"])
-            room = ingest.MAX_SEGMENTS - len(rows)
+                notes.append(f"{name}：把“{cols['原文']}”当作经过，" + (f"“{cols['结果']}”当作结果" if cols["结果"] != ingest.NONE else "没找到写结果的列"))
+        except model.ModelUnavailable as e:
+            box.empty()
+            st.error(f"{e}。文件没有保存。")
+            return
+        parts.append({"name": name, "table": table, "segs": ingest.split_table(raw, cols) if table else ingest.split_lines(raw["lines"])})
+    box.empty()
+    if any("wav" in p for p in parts):  # 听出来的字要先核对，才能当证据
+        q.update(heard=parts, note=notes)
+        st.rerun()
+    if arrange(con, q, parts, notes):
+        st.rerun()
+
+
+def is_audio(name):
+    return name.rsplit(".", 1)[-1].lower() in asr.TYPES
+
+
+def check_heard(con, q):
+    """录音转出来的字，回听一遍再用。否定、时间、承诺听错一个字，意思就反了，所以每句都标出来。"""
+    st.subheader("听对了吗？")
+    st.caption("标黄的几类词听错一个字，意思就变了，重点听。不对就直接改。")
+    parts = []
+    for k, p in enumerate(q["heard"]):
+        if "wav" not in p:
+            parts.append(p)
+            continue
+        st.markdown(f"**{html.escape(p['name'])}**")
+        st.audio(p["wav"], format="audio/wav")
+        talk = st.radio("这段录音是", ["一个人在讲经过", "几个人的对话"], horizontal=True, key=f"talk_{k}", label_visibility="collapsed") != "一个人在讲经过"
+        segs = []
+        for n, s in enumerate(p["segs"]):
+            why = asr.risky(s["text"])
+            a, b, c = st.columns([1.1, 5, 1.4] if talk else [1.1, 6.4, .01], vertical_alignment="center")
+            at = f"{asr.clock(s['start'])}–{asr.clock(s['end'])}"
+            a.markdown(f"<small>{at}{f'<br><mark>{chr(12289).join(why)}</mark>' if why else ''}</small>", unsafe_allow_html=True)
+            text = b.text_area(f"第 {n + 1} 句", s["text"], key=f"heard_{k}_{n}", height="content", label_visibility="collapsed")
+            who = c.selectbox("谁说的", ["员工", "客户", "主管"], index=None, placeholder="谁说的", key=f"who_{k}_{n}", label_visibility="collapsed") if talk else ""
+            if text.strip():
+                segs.append({"line": n + 1, "at": at, "speaker": who, "text": text.strip(), "result": "", "group": "", "heard": s["text"]})
+        parts.append({"name": p["name"] if "录音" in p["name"] else f"录音 {p['name']}", "table": False, "segs": segs})
+    a, b = st.columns([1, 3])
+    if a.button("听过了，继续", type="primary"):
+        if any(s["speaker"] is None for p in parts for s in p["segs"]):
+            st.error("还有几句没选是谁说的")
+        elif arrange(con, q, parts, q["note"]):
+            del q["heard"]
+            st.rerun()
+    if b.button("不用这段录音", type="tertiary"):
+        reset()
+        st.rerun()
+
+
+def arrange(con, q, parts, notes):
+    """把各份材料理成草稿行。成功返回 True。"""
+    box, rows, base, notes = st.empty(), [], 0, list(notes)
+    known = {r["text"] for r in store.rows(con)}
+    try:
+        for p in parts:
+            name, segs, room = p["name"], p["segs"], ingest.MAX_SEGMENTS - len(rows)
             if len(segs) > room:
-                notes.append(f"{f.name} 太长，只用了前 {room} 段，还有 {len(segs) - room} 段没有用")
+                notes.append(f"{name} 太长，只用了前 {room} 段，还有 {len(segs) - room} 段没有用")
                 segs = segs[:room]
             if not segs:
                 continue
-            labels, _ = ingest.label(segs, lambda n: box.progress(0.2 + 0.7 * n / len(segs), f"AI 正在看 {f.name}…"))
-            part = ingest.draft(f.name, segs, labels, table, known)
+            labels, _ = ingest.label(segs, lambda n: box.progress(0.2 + 0.7 * n / len(segs), f"AI 正在看 {name}…"))
+            part = ingest.draft(name, segs, labels, p["table"], known)
             for r in part:
                 r["事件"] += base
             base = max(r["事件"] for r in part)
@@ -79,14 +146,14 @@ def take_files(con, q):
     except model.ModelUnavailable as e:
         box.empty()
         st.error(f"{e}。文件没有保存。")
-        return
+        return False
     box.empty()
     if not rows:
-        for n in notes:
+        for n in notes or ["没有可用的内容"]:
             st.error(n)
-        return
+        return False
     q.update(rows=rows, note=notes, asked=0)
-    st.rerun()
+    return True
 
 
 def ask_people(con, q):
@@ -163,12 +230,12 @@ def conclude(con, q):
             nxt = top["after"].get(e)
             with st.container(border=True):
                 said(name[e], fs[0]["quote"])
-                st.caption((f"然后才{nxt['action']} → " if nxt else "") + f"结果：{next(c['result'] for c in cases if c['id'] == e) or '你判断为做成了'}")
+                st.caption((f"然后：{nxt['quote']} → " if nxt else "") + f"结果：{next(c['result'] for c in cases if c['id'] == e) or '你判断为做成了'}")
         for e, fs in top["counter"].items():
             with st.container(border=True):
                 st.markdown("**没做成的这件，正好漏了它**")
                 said(name[e], fs[0]["quote"])
-                st.caption(f"结果：{next(c['result'] for c in cases if c['id'] == e)}")
+                st.caption(f"结果：{next(c['result'] for c in cases if c['id'] == e) or '你判断为没做成'}")
         approve_box(con, cases, steps, tried)
     with st.expander("看依据"):
         for s in steps:

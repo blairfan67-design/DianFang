@@ -6,6 +6,7 @@ import html
 import streamlit as st
 
 import approve_view
+import check_view
 import hire_view
 import home_view
 import train_view
@@ -63,7 +64,7 @@ def mark(text, quotes):
 
 
 if page != "detail":
-    {"home": home_view.render, "hire": hire_view.render, "answer": hire_view.answer, "result": hire_view.result, "train": train_view.render, "practice": train_view.practice, "learned": train_view.learned, "learn": quick_view.render}[page](con)
+    {"home": home_view.render, "check": check_view.render, "hire": hire_view.render, "answer": hire_view.answer, "result": hire_view.result, "train": train_view.render, "practice": train_view.practice, "learned": train_view.learned, "learn": quick_view.render}[page](con)
     con.close()
     st.stop()
 

@@ -134,6 +134,8 @@ def add_draft(con, rows):
                     new[e] = next_event(con)
                 e = new[e]
             origin = "文件导入" if r["原文"].strip() == r["_原文"] else "文件导入，原文经人工改过"
+            if "_转写" in r:
+                origin = "录音转写，已人工核对" if r["原文"].strip() == r["_转写"] else f"录音转写，经人工改过，原来听成：{r['_转写']}"
             if sid := _add(con, e, r["渠道"], r["说话人"], r["用途"], r["原文"], r["出处"], r["结果"], origin):
                 saved.append((sid, e))
     return saved
@@ -335,7 +337,7 @@ def remove(con, ids):
     """撤销一次导入。只删文件导入的片段；没有片段了的事件，连同确认和结果一起清掉。"""
     with con:
         for i in ids:
-            con.execute("DELETE FROM events WHERE id=? AND origin LIKE '文件导入%'", (i,))
+            con.execute("DELETE FROM events WHERE id=? AND (origin LIKE '文件导入%' OR origin LIKE '录音转写%')", (i,))
         for t in ("facts", "supplements", "outcomes"):
             con.execute(f"DELETE FROM {t} WHERE event_id NOT IN (SELECT event_id FROM events WHERE event_id IS NOT NULL)")
     standards(con)
