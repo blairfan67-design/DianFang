@@ -1,4 +1,4 @@
-"""店长对账。仅在内存中核对同日 CSV，不接真实 POS，不收款或写回结算、库存。"""
+"""店长对账。核对同日 CSV，不接真实 POS，不收款或写回结算、库存。"""
 import csv
 import hashlib
 import io
@@ -7,6 +7,8 @@ import sqlite3
 from contextlib import closing
 from datetime import datetime
 from decimal import Decimal
+
+import retail_backup as backup
 
 RECEIPT_FIELDS = ("小票号", "行号", "时间", "类型", "员工", "SKU", "数量", "应收", "实收")
 STOCK_FIELDS = ("日期", "SKU", "品名", "期初", "入库", "实盘", "预警线")
@@ -214,7 +216,7 @@ STATES = ("待核对", "交下一班", "已核对")
 
 def handovers(path, cash, update=None):
     """只追加店长交班说明，报表金额和库存始终来自导入文件。"""
-    with closing(sqlite3.connect(path)) as con, con:
+    with closing(sqlite3.connect(path)) as con:
         con.row_factory = sqlite3.Row
         con.execute("""CREATE TABLE IF NOT EXISTS handovers (
             id INTEGER PRIMARY KEY, batch TEXT, item INTEGER, state TEXT,
@@ -225,6 +227,7 @@ def handovers(path, cash, update=None):
                 raise ValueError("请重新选择本批提醒。")
             if not note.strip() or not manager.strip():
                 raise ValueError("请记录核对依据或交班事项，并填写店长代号。")
-            con.execute("INSERT INTO handovers(batch,item,state,evidence,manager) VALUES (?,?,?,?,?)",
+            with backup.write(con):
+                con.execute("INSERT INTO handovers(batch,item,state,evidence,manager) VALUES (?,?,?,?,?)",
                         (cash["batch"], item, state, note.strip(), manager.strip()))
         return [dict(r) for r in con.execute("SELECT * FROM handovers WHERE batch=? ORDER BY id", (cash["batch"],))]

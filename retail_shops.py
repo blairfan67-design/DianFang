@@ -3,6 +3,8 @@ import json
 import sqlite3
 from contextlib import closing
 
+import retail_backup as backup
+
 
 def person(start, end, hours, cashier, begin):
     """begin 是原来固定几点上班。六小时班中间休息一小时。"""
@@ -75,10 +77,10 @@ def save(path, opening, closing_at, capacity, rows):
         staff[who] = [int(start), int(end), int(work), bool(cashier), int(begin)]
     if not staff:
         raise ValueError("至少要有一名员工。")
-    with closing(_db(path)) as con, con:
+    with closing(_db(path)) as con, backup.write(con):
         con.execute("INSERT OR REPLACE INTO settings VALUES(1,?)", (json.dumps(dict(open=opening, close=closing_at, capacity=capacity, staff=staff), ensure_ascii=False),))
 
 
 def reset(path):
-    with closing(_db(path)) as con, con:
+    with closing(_db(path)) as con, backup.write(con):
         con.execute("DELETE FROM settings")

@@ -8,6 +8,8 @@ from contextlib import closing
 from datetime import date
 from pathlib import Path
 
+import retail_backup as backup
+
 FLOW_FIELDS = ("日期", "小时", "预计进店人数")
 METRICS = ("计划工时", "出勤工时", "收银单数", "核实差错单数", "应修课程", "已完成课程")
 MONTH_FIELDS = ("日期", "员工", *METRICS)
@@ -128,7 +130,7 @@ def save(path, scope, day, staff, standard, kind, state, evidence, action, manag
         raise ValueError("请填写店长代号和可核对的依据，缺少证据时请注明原因。")
     if state in ("提醒后做到", "明确没做") and not action.strip():
         raise ValueError("请说明下一次要练习或观察什么。")
-    with closing(connect(path)) as db, db:
+    with closing(connect(path)) as db, backup.write(db):
         db.execute("""INSERT OR REPLACE INTO monthly_review
           VALUES (?,?,?,?,?,?,?,?,?,datetime('now','localtime'))""",
           (scope, day.strftime("%Y-%m"), staff, standard["version"], kind, state,

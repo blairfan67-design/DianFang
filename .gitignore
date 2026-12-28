@@ -5,6 +5,12 @@ __pycache__/
 .env
 .streamlit/secrets.toml
 *.db
+*.db.lock
+*.db-wal
+*.db-shm
+*.db-journal
+backups/
+保留损坏库-*/
 *.sqlite*
 *.gguf
 *.wav

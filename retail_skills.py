@@ -4,6 +4,7 @@ import re
 import sqlite3
 from contextlib import closing
 
+import retail_backup as backup
 import logic
 import model
 
@@ -231,7 +232,7 @@ def publish(db_path, day, manager, text, other, items, origin, sample=False):
                   set(contrasts.values()) & set(lines(COMPARE).values()))
     data = dict(day=day.isoformat(), manager=manager.strip(), sample=sample, items=items,
                 records=records, contrasts=contrasts, origin=origin)
-    with closing(_db(db_path)) as con, con:
+    with closing(_db(db_path)) as con, backup.write(con):
         return con.execute("INSERT INTO skill_versions(content) VALUES(?)",
                            (json.dumps(data, ensure_ascii=False),)).lastrowid
 
@@ -254,7 +255,7 @@ def review(db_path, version, kind, mode, answers, verdicts, note, reviewer):
             or len(verdicts) != 2 or not all(v in VERDICTS for v in verdicts)
             or not reviewer.strip() or not note.strip()):
         raise ValueError("请完成两轮回答，逐项观察，并记下复核依据和复核人代号。")
-    with closing(_db(db_path)) as con, con:
+    with closing(_db(db_path)) as con, backup.write(con):
         row = con.execute("SELECT content FROM skill_versions WHERE version=?", (version,)).fetchone()
         if not row or kind not in {i["kind"] for i in json.loads(row[0])["items"]}:
             raise ValueError("请按已发布的版本和观察项复核。")

@@ -1,13 +1,14 @@
 """店有方 · 店长工作台。所有外部数据按日、按来源切换。"""
+import sqlite3
 from datetime import date
 from hashlib import sha256
 from html import escape
 from pathlib import Path
-import sqlite3
 
 import streamlit as st
 
 import day_view
+import retail_backup as backup
 import retail_data as data
 import retail_month as month
 import retail_pos as pos
@@ -295,9 +296,9 @@ def default_month(day):
     return month.sample(day, ss.cfg["staff"], stats)
 
 
-def switch():
+def switch(source="shop_pick"):
     """换店时清掉上一家店的页面缓存、草稿和作答。"""
-    keep = {"shop_pick": ss.shop_pick, "shop_section": ss.shop_section, "business_day": ss.business_day}
+    keep = {"shop_pick": ss[source], "shop_section": ss.shop_section, "business_day": ss.business_day}
     ss.clear()
     ss.update(keep)
 
@@ -327,10 +328,7 @@ def shop_settings(db):
         shops.reset(db)
         done = "已恢复模拟名册。"
     if done:
-        n = ss.set_n + 1
-        for k in ("capacity", "s_cap", "s_off", "set_open", "set_close", "set_cap"):
-            ss.pop(k, None)
-        ss.update(away=[], set_n=n, shop_message=done)
+        ss.shop_message = done
         st.rerun()
 
 
@@ -382,6 +380,85 @@ def data_sources(db, day, history):
         st.rerun()
 
 
+def protection(db, shop, revision):
+    """只有店长视图提供整库恢复入口，复核前先看备份范围。"""
+    try:
+        recent = backup.ensure(db, shop)
+    except backup.ERRORS as exc:
+        st.warning(f"本店自动备份未完成。已提交的数据仍保存在本机，请检查备份目录和可用空间。{exc}")
+        if st.button("重试自动备份", key="backup_retry"):
+            st.rerun()
+        return
+    if ss.shop_section != "overview":
+        return
+    with st.expander(f"数据备份与恢复 · 最近备份 {recent.when:%Y-%m-%d %H:%M:%S}"):
+        st.write(f"**{shop}**　每天首次使用和数据变更后自动备份。保留最近 14 份每日、10 份写入后、5 份恢复前备份。手动备份长期保留。")
+        st.caption("范围包括本店所有营业日的经营数据、员工设置、标准、交班与复核。独立的全天录音库不在此范围。")
+        st.caption(f"备份目录　{backup.folder(db)}")
+        st.caption("如果备份和数据库在同一块硬盘上，硬盘损坏时可能同时丢失。可在启动前设置独立备份盘。")
+        if st.button("立即备份", key="backup_now", icon=":material/backup:"):
+            try:
+                item = backup.manual(db, shop)
+            except backup.ERRORS as exc:
+                st.error(f"手动备份未完成。{exc}")
+            else:
+                ss.shop_message = f"已创建并校验本店备份　{item.label}"
+                st.rerun()
+        restore_control(db, shop, revision)
+
+
+def restore_control(db, shop, revision=None):
+    items = {item.file.name: item for item in backup.history(db)}
+    if not items:
+        st.warning("未找到本店可供恢复的备份。请核对备份盘和备份目录。")
+        return
+    if ss.get("backup_pick") not in items:
+        ss.pop("backup_pick", None)
+    selected = st.selectbox("选择要恢复的备份", list(items), format_func=lambda key: items[key].label,
+                            index=None, placeholder="按时间选择，先查看备份范围", key="backup_pick")
+    if not selected:
+        return
+    item = items[selected]
+    try:
+        count, first, last = backup.inspect(db, shop, item)
+    except backup.ERRORS as exc:
+        st.error(f"无法恢复。{exc}")
+        return
+    span = f"共 {count} 个有导入记录的营业日，{first} 至 {last}" if count else "没有经营导入记录"
+    st.write(f"校验通过 · {span}")
+    if revision is None:
+        st.warning("将使用所选备份重建整家店的数据库。如果损坏的原文件还在，会另外保留。")
+    else:
+        st.warning("恢复会将本店所有日期的数据和设置退回所选时间，并清空当前页面草稿。系统会先备份现状，可选“恢复前”版本撤回。")
+    token = f"{revision}_{selected}"
+    confirmed = st.checkbox(f"我确认将{shop}整库恢复到所选时间", key=f"confirm_{token}")
+    if st.button("恢复本店数据", key=f"restore_{token}", disabled=not confirmed) and confirmed:
+        try:
+            if revision is None:
+                original = backup.recover(db, shop, item)
+                note = f"损坏库保留在 {original}" if original else ""
+            else:
+                undo = backup.restore(db, shop, item, revision)
+                note = f"如需撤回，选择 {undo.label}。"
+        except backup.ERRORS as exc:
+            st.error(f"恢复未完成。{exc}")
+        else:
+            ss.clear()
+            ss.shop_message = f"已恢复{shop}。{note}"
+            st.rerun()
+
+
+def emergency(db, shop):
+    st.title(f"{shop} · 数据恢复")
+    st.error("本店数据库缺失或损坏，已停止加载业务页面。请在下方选择此前的备份。")
+    try:
+        restore_control(db, shop)
+    except backup.ERRORS as exc:
+        st.error(f"无法访问备份。{exc}")
+    st.selectbox("切换其他门店", list(shops.SHOPS), index=list(shops.SHOPS).index(shop),
+                 key="repair_shop", on_change=switch, args=("repair_shop",))
+
+
 def main():
     st.set_page_config(page_title="店有方 · 店长工作台", layout="wide")
     st.html(Path(__file__).with_name("retail_style.css"))
@@ -390,11 +467,35 @@ def main():
     shop = ss.shop_pick = ss.shop_pick
     st.query_params["shop"] = shop
     db = month.location(shop)
-    data.prepare(db, shop)
-    ss.cfg = shops.load(db, shop)
+    ss.setdefault("shop_section", "overview")
+    ss.setdefault("business_day", None)
+    try:
+        if (not db.exists() or not db.stat().st_size) and backup.history(db):
+            emergency(db, shop)
+            return
+        workbench(db, shop)
+    except sqlite3.DatabaseError as exc:
+        if backup.damaged(exc):
+            emergency(db, shop)
+        else:
+            st.error(f"无法访问本店数据库，请检查文件权限或稍后重试。{exc}")
+    except (OSError, ValueError) as exc:
+        st.error(f"未能加载本店数据。{exc}")
+
+
+def workbench(db, shop):
+    revision = data.prepare(db, shop)
+    cfg = shops.load(db, shop)
+    if ss.get("cfg") and ss.cfg != cfg:
+        # 其他页面可能已更新名册或恢复备份，旧请假人员不能带入新的班表。
+        for key in ("s_cap", "s_off", "set_open", "set_close", "set_cap"):
+            ss.pop(key, None)
+        ss.update(away=[], capacity=cfg["capacity"], set_n=ss.get("set_n", 0) + 1)
+    ss.cfg = cfg
     history = data.dates(db)
-    for k,v in dict(shop_section="overview", business_day=history[0] if history else DEFAULT_DATE,
-                    capacity=ss.cfg["capacity"], minimum=2,
+    if ss.business_day is None:
+        ss.business_day = history[0] if history else DEFAULT_DATE
+    for k,v in dict(capacity=ss.cfg["capacity"], minimum=2,
                     away=[], preview_demo=False, upload_n=0, set_n=0).items():
         ss.setdefault(k,v)
     section, day = ss.shop_section, ss.business_day
@@ -402,9 +503,13 @@ def main():
         with st.container(key="shop_card_assess"):
             teaching.render(day,db,shop)
         return
-    inputs, ss.saved, errors = data.load(db, day, ss.cfg)
-    ss.imports = inputs = {} if ss.preview_demo else inputs
-    ss.month_batch = ss.saved.get("月度台账", ("",""))[1]
+    view = (shop, day, revision, ss.preview_demo)
+    if ss.get("loaded_view") != view:
+        inputs, ss.saved, ss.load_errors = data.load(db, day, ss.cfg)
+        ss.imports = {} if ss.preview_demo else inputs
+        ss.month_batch = ss.saved.get("月度台账", ("",""))[1]
+        ss.loaded_view = view
+    inputs, errors = ss.imports, ss.load_errors
     release = skills.current(db)
     mode = "模拟经营数据" if not inputs else "部分导入" if len(inputs)<3 else "文件导入"
     st.html(f"""<div class="shopbar"><div class="shopname"><span class="shoplogo">方</span>
@@ -458,6 +563,7 @@ def main():
     if section not in ("talent", "day"):
         with st.expander("切换营业日 · 下载样表与导入数据"):
             data_sources(db,day,history)
+    protection(db, shop, revision)
     st.caption("四家店各用各的标准、时间和名册　·　本机试用　·　排班待店长确认　·　收银与库存只读核对　·　未接入企业系统")
 
 

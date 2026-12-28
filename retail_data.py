@@ -6,6 +6,7 @@ from contextlib import closing
 from datetime import date
 from hashlib import sha256
 
+import retail_backup as backup
 import retail_month as month
 import retail_pos as pos
 import retail_shops as shops
@@ -15,18 +16,24 @@ GROUPS = ("客流", "收银与库存", "月度台账")
 
 def prepare(path, shop):
     """原有库只增表。库内也标明门店，防止错用其他店的备份。"""
+    new = not path.exists()
     with closing(sqlite3.connect(path)) as db, db:
-        db.execute("BEGIN IMMEDIATE")
+        if new:
+            path.chmod(0o600)
         db.execute("""CREATE TABLE IF NOT EXISTS store_info (
             id INTEGER PRIMARY KEY CHECK(id=1), shop TEXT NOT NULL,
             revision TEXT NOT NULL DEFAULT (lower(hex(randomblob(8)))))""")
-        db.execute("INSERT OR IGNORE INTO store_info(id, shop) VALUES(1, ?)", (shop,))
-        if db.execute("SELECT shop FROM store_info").fetchone()[0] != shop:
+        row = db.execute("SELECT shop,revision FROM store_info").fetchone()
+        if not row:
+            db.execute("INSERT OR IGNORE INTO store_info(id, shop) VALUES(1, ?)", (shop,))
+            row = db.execute("SELECT shop,revision FROM store_info").fetchone()
+        if row[0] != shop:
             raise ValueError("数据库属于其他门店，已停止读取，请检查本店数据库。")
         db.execute("""CREATE TABLE IF NOT EXISTS business_imports (
             day TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('客流','收银与库存','月度台账')),
             content BLOB NOT NULL, stock BLOB, fingerprint TEXT NOT NULL, saved_at TEXT NOT NULL,
             PRIMARY KEY(day, kind), CHECK((kind='收银与库存') = (stock IS NOT NULL)))""")
+        return row[1]
 
 
 def dates(path):
@@ -69,7 +76,7 @@ def save(path, day, cfg, kind, values):
         values = (_required(values[0], pos.RECEIPT_FIELDS, "小票"),
                   _required(values[1], pos.STOCK_FIELDS, "库存"))
     _parse(kind, values, day, cfg)
-    with closing(sqlite3.connect(path)) as db, db:
+    with closing(sqlite3.connect(path)) as db, backup.write(db):
         db.execute("BEGIN IMMEDIATE")
         if db.execute("SELECT shop FROM store_info").fetchone()[0] != cfg["name"]:
             raise ValueError("门店已切换，请重新选择文件。")

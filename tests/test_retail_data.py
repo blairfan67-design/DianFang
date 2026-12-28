@@ -1,6 +1,7 @@
 """隔离临时库，测试真实上传入口、重开页面及按门店/营业日读取。"""
 import os
 import sqlite3
+import subprocess
 import sys
 from contextlib import closing
 from datetime import date
@@ -66,6 +67,20 @@ with TemporaryDirectory() as temp:
     with closing(sqlite3.connect(path)) as con:
         assert con.execute("SELECT COUNT(*) FROM business_imports").fetchone()[0] == 3
 
+    # 独立进程在覆盖同日数据的事务内退出，不执行 Python 清理或回滚。
+    crash = """import os, sqlite3, sys
+import retail_backup
+db = sqlite3.connect(sys.argv[1])
+with retail_backup.write(db):
+    db.execute("UPDATE business_imports SET content=zeroblob(3000000)")
+    os._exit(43)
+"""
+    child = subprocess.run([sys.executable, "-B", "-c", crash, str(path)], cwd=ROOT, timeout=15)
+    assert child.returncode == 43
+    with closing(sqlite3.connect(path)) as con:
+        assert con.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+    assert data.load(path, day, cfg)[0] == expected
+
     app = open_app()
     assert app.session_state["business_day"] == day
     assert app.session_state["imports"] == expected
@@ -84,9 +99,9 @@ with TemporaryDirectory() as temp:
     assert set(app.session_state["imports"]) == {"客流"}
     check(app.selectbox(key="saved_day").select(day).run())
     assert app.session_state["imports"] == expected and app.date_input[0].value == day
-    check(app.selectbox(key="shop_pick").select(other).run())
+    check(next(w for w in (*app.selectbox, *app.segmented_control) if w.key == "shop_pick").set_value(other).run())
     assert not app.session_state["imports"] and not data.dates(month.location(other))
-    check(app.selectbox(key="shop_pick").select(shop).run())
+    check(next(w for w in (*app.selectbox, *app.segmented_control) if w.key == "shop_pick").set_value(shop).run())
     assert app.session_state["imports"] == expected
     try:
         data.prepare(path, other)
