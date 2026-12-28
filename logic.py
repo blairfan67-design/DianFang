@@ -17,6 +17,11 @@ def vague(text):
     return [c for c in clauses(text) if VAGUE.match(c)]
 
 
+def only_status(text):
+    """空白、标点或单纯的办结状态都没有交代业务结果。"""
+    return all(VAGUE.fullmatch(c) for c in clauses(text or ""))
+
+
 def who(seg):
     r = seg.get("role", "记录")
     return next((w for w in ("客户", "员工", "主管") if w in r), "记录")

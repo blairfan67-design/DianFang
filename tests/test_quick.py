@@ -6,6 +6,7 @@ import ingest as G, insight as I, model as M, store as S
 from streamlit.testing.v1 import AppTest
 
 def fake(prompt, text, schema, **kw):
+    if prompt == G.COLUMN_PROMPT: return {"原文": "经过", "结果": "结果", "事件": "单号", "说话人": G.NONE}, {"秒": 1}
     ids = schema["required"]; line = {l[1:].split("] ")[0]: l.split("] ", 1)[1] for l in text.splitlines() if l.startswith("[")}
     if prompt == G.LABEL_PROMPT: return {i: {"说话人": "员工" if line[i].startswith("小周") else "客户", "用途": "案例", "新事": line[i].split("：")[-1].startswith("我")} for i in ids}, {"秒": 1}
     if prompt == I.OUTCOME_PROMPT: return {i: "没做成" if "协调" in line[i] else "做成了" for i in ids}, {"秒": 1}
@@ -50,6 +51,25 @@ assert not any("常用款" in str(x.value) for x in [*a.text, *a.markdown])  # �
 press("撤销这次导入"); assert len(S.rows(con)) == 11 and "E05" not in S.outcomes(con) and len(S.standards(con)) == 1
 
 S.remove(con, ["甲-1"]); assert len(S.rows(con)) == 11  # 官方材料删不掉
+
+# 只写办结状态的报修单可以直接回原文，不会算进正反例。
+payload = ("物业.csv", "单号,经过,结果\nWX01,走廊灯不亮,已处理".encode(), "text/csv")
+a.file_uploader[0].set_value([payload]).run(); ok()
+assert any("已处理" in x.value and "没有采用" in x.value for x in a.caption)
+press("核对原文")
+assert a.session_state["event"] == "E05" and a.session_state["view"] == "整理记录"
+press("← 回首页"); door("learn").click().run(); ok()
+press("再拖一份")
+a.file_uploader[0].set_value([("其他.csv", "单号,经过,结果\nWX02,电梯报修,已登记".encode(), "text/csv")]).run(); ok()
+assert a.session_state["q"]["events"] == ["E06"]
+press("再拖一份")
+a.file_uploader[0].set_value([payload]).run(); ok()
+assert a.session_state["q"]["events"] == ["E05"] and not a.session_state["q"]["saved"]
+press("再拖一份")
+a.file_uploader[0].set_value([("副本.csv", *payload[1:])]).run(); ok()
+assert not a.session_state["q"]["events"] and len(S.rows(con)) == 13
+press("再拖一份")
+S.remove(con, [r["id"] for r in S.rows(con)[11:]])
 
 # 模型停掉：说清楚没保存
 def down(*x, **k): raise M.ModelUnavailable("本地模型不可用")

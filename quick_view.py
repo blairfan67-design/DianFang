@@ -10,11 +10,11 @@ import asr
 import ingest
 import insight
 import model
+import role_scope
 import store
 import trace_view
 
 MAX_ASK = 3
-SEEDS = ("官方模拟", "自编模拟")
 KNOWN = "客户已经说清楚的，不再重复问"
 LIMIT = "还没核实能不能做到之前，不答应客户"
 
@@ -128,7 +128,6 @@ def check_heard(con, q):
 def arrange(con, q, parts, notes):
     """把各份材料理成草稿行。成功返回 True。"""
     box, rows, base, notes = st.empty(), [], 0, list(notes)
-    known = {r["text"] for r in store.rows(con)}
     try:
         for p in parts:
             name, segs, room = p["name"], p["segs"], ingest.MAX_SEGMENTS - len(rows)
@@ -138,7 +137,7 @@ def arrange(con, q, parts, notes):
             if not segs:
                 continue
             labels, _ = ingest.label(segs, lambda n: box.progress(0.2 + 0.7 * n / len(segs), f"AI 正在看 {name}…"))
-            part = ingest.draft(name, segs, labels, p["table"], known)
+            part = ingest.draft(name, segs, labels, p["table"])
             for r in part:
                 r["事件"] += base
             base = max(r["事件"] for r in part)
@@ -173,13 +172,46 @@ def ask_people(con, q):
     for r in q["rows"]:
         if r["_说话人"] in guess:
             r["说话人"] = (guess[r["_说话人"]] if guess[r["_说话人"]] == "主管" else "员工") if r["_说话人"] in q["people"] else "客户"
-    q["saved"] = store.add_draft(con, [{**r, "事件": f"新事件 {r['事件']}"} for r in q["rows"] if r["保存"]])
-    # 结论用你自己导入的材料，不和示例混在一起；拖进来的就是示例时才用示例
-    again = {r["原文"] for r in q["rows"] if not r["保存"]}
-    q["events"] = list(dict.fromkeys(r["event_id"] for r in store.rows(con) if r["event_id"] and (r["origin"] not in SEEDS or r["text"] in again)))
-    if again:
-        q["note"].append(f"{len(again)} 段以前存过，没有重复保存")
+    save_batch(con, q)
     return True
+
+
+def save_batch(con, q):
+    """只用这次的材料。重复上传按出处和原文核对，不用一句相同的话关联旧工单。"""
+    old, batch, known = {}, {}, set()
+    for r in store.rows(con):
+        known.add(r["source"])
+        if r["event_id"]:
+            old.setdefault(r["event_id"], []).append((r["source"], r["text"], r["result"] or ""))
+    for r in q["rows"]:
+        batch.setdefault(r["事件"], []).append(r)
+
+    new, reused, skipped = [], [], 0
+    seen = {tuple(x[1] for x in event) for event in old.values()}
+    for num, group in batch.items():
+        items = []
+        for r in group:
+            if r["用途"] != "案例":
+                continue
+            text = r["原文"].strip()
+            key = f"{r['出处'].strip()}｜{r['渠道']}｜{r['说话人']}：{text}"
+            items.append((key, text, (r["结果"] or "").strip()))
+        same = next((e for e, event in old.items() if event == items), None)
+        contents = tuple(x[1] for x in items)
+        if same:
+            reused.append(same)
+        elif items and (contents in seen or any(x[0] in known for x in items)):
+            # 原件有变化、仅上传片段或整份改名，不能自动拼接或重复计算。
+            skipped += 1
+        else:
+            new += [{**r, "事件": f"新事件 {num}"} for r in group]
+            seen.add(contents)
+    q["saved"] = store.add_draft(con, new)
+    q["events"] = list(dict.fromkeys(reused + [e for _, e in q["saved"] if e]))
+    if reused:
+        q["note"].append(f"{len(reused)} 件以前存过，没有重复保存")
+    if skipped:
+        q["note"].append(f"{skipped} 件与原记录有重叠，未采用。请到“整理记录”核对。")
 
 
 def ask_outcomes(con, q):
@@ -237,6 +269,16 @@ def conclude(con, q):
                 said(name[e], fs[0]["quote"])
                 st.caption(f"结果：{next(c['result'] for c in cases if c['id'] == e) or '你判断为没做成'}")
         approve_box(con, cases, steps, tried)
+    for n in q["note"]:
+        st.caption(n)
+    if unused:
+        with st.expander(f"{len(unused)} 件结果待核实，未计入正反例", expanded=True):
+            for c in unused:
+                left, right = st.columns([4, 1], vertical_alignment="center")
+                left.caption(f"没有采用：{c['about']}（{c['result'] or '未写结果'}，不知道最后做成没有）")
+                if right.button("核对原文", key=f"missing_{c['id']}"):
+                    st.session_state.update(page="detail", view="整理记录", goto=c["id"])
+                    st.rerun()
     with st.expander("看依据"):
         for s in steps:
             st.markdown(f"**{s['kind']}**")
@@ -245,10 +287,6 @@ def conclude(con, q):
         if tried:
             wrong = sum(t["预先定的答案"] not in ("没有", t["AI 判断"]) for t in tried)
             st.caption(f"批准前已用 {len({t['材料'] for t in tried})} 句容易误判的话试过，" + (f"AI 判错 {wrong} 处" if wrong else "没有判错"))
-        for n in q["note"]:
-            st.caption(n)
-        for c in unused:
-            st.caption(f"没有采用：{c['about']}（不知道最后做成没有）")
         if steps:
             st.caption("这些事有共同点，不能证明就是这一步带来了结果。")
     a, b = st.columns(2)
@@ -311,7 +349,8 @@ def approve_box(con, cases, steps, tried):
             except ValueError as e:
                 st.error(f"没有批准：{e}")
                 return
-            st.session_state.note = "已批准，可以拿来招人了"
+            matched = role_scope.interview({"steps": steps})
+            st.session_state.note = "已批准，可以开始换房实操" if matched else "已批准。换房题与本版做法不匹配，暂不开题。"
             reset()
-            st.session_state.page = "hire"
+            st.session_state.page = "hire" if matched else "home"
             st.rerun()

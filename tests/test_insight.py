@@ -33,6 +33,10 @@ def fake(prompt, text, schema, **kw):
     pool = [f("甲-2", "先问最晚收货日"), f("乙-4", "先确认最晚签收时间"), f("乙-4", "再核对两条配送路线"), f("丙-1", "没问时间", "明确没做"), f("丙-1", "直接答应明天一定到")]
     return {"kinds": {i: A if i in ("甲-2", "乙-4", "丙-1") else M.KINDS[1] for i in line}, "question": None, "facts": [x for x in pool if x["source"] in line]}, {"秒": 1}
 M.ask = fake
+statuses = {"甲": "已处理。", "乙": "已经登记，已完成", "丙": " ", "丁": None}
+assert I.guess_outcomes(statuses) == (dict.fromkeys(statuses, "不清楚"), 0) and not calls
+assert I.guess_outcomes({"甲": "已处理，但需要重新协调", "乙": "已处理"}) == ({"甲": "没做成", "乙": "不清楚"}, 1)
+calls.clear()
 con = S.connect(); S.seed(con)
 a = AppTest.from_file(str(ROOT / "app.py"), default_timeout=30); a.session_state["page"] = "detail"; a.run()
 def ok(): assert not a.exception, a.exception
