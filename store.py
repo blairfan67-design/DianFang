@@ -50,6 +50,11 @@ def connect():
     con.execute("""CREATE TABLE IF NOT EXISTS standards(
         version INTEGER PRIMARY KEY, status TEXT NOT NULL, steps TEXT NOT NULL, reason_origin TEXT NOT NULL,
         not_needed TEXT, no_promise TEXT, created_at TEXT NOT NULL)""")
+    have = {r["name"] for r in con.execute("PRAGMA table_info(standards)")}
+    for col in ("trials", "approved_by", "approved_at", "evidence_mark"):
+        if col not in have:
+            con.execute(f"ALTER TABLE standards ADD COLUMN {col} TEXT")
+    con.execute("CREATE TABLE IF NOT EXISTS disabled(segment_id TEXT PRIMARY KEY, created_at TEXT NOT NULL)")
     os.chmod(path, 0o600)
     return con
 
@@ -218,7 +223,7 @@ def set_outcome(con, event_id, outcome):
         con.execute("INSERT OR REPLACE INTO outcomes VALUES(?,?,?)", (event_id, outcome, time.strftime("%F %T")))
 
 
-def save_standard(con, steps, reason_origin, not_needed, no_promise, unconfirmed):
+def save_standard(con, steps, reason_origin, not_needed, no_promise, unconfirmed, results=None):
     """存一版岗位做法草稿，并确认它引用的动作。每一步至少要有两件做成的事支持。"""
     if not steps:
         raise ValueError("至少选一步")
@@ -232,11 +237,82 @@ def save_standard(con, steps, reason_origin, not_needed, no_promise, unconfirmed
     with con:
         for e, facts_ in unconfirmed.items():
             _confirm(con, e, facts_)
+        for e, o in (results or {}).items():
+            con.execute("INSERT OR REPLACE INTO outcomes VALUES(?,?,?)", (e, o, time.strftime("%F %T")))
         v = con.execute("SELECT coalesce(max(version), 0) + 1 FROM standards").fetchone()[0]
-        con.execute("INSERT INTO standards VALUES(?,?,?,?,?,?,?)", (v, "草稿，待试判", json.dumps(steps, ensure_ascii=False), reason_origin,
+        con.execute("INSERT INTO standards(version, status, steps, reason_origin, not_needed, no_promise, created_at) VALUES(?,?,?,?,?,?,?)", (v, DRAFT, json.dumps(steps, ensure_ascii=False), reason_origin,
                                                                    not_needed.strip() or None, no_promise.strip() or None, time.strftime("%F %T")))
     return v
 
 
+DRAFT, OK, STOP, AGAIN = "草稿，待试判", "已批准", "已暂停，依据不足", "依据有变，需重新批准"
+
+
+def live(con, steps):
+    """此刻还有效的依据。停用的、改了原文或归并的、结果不再是“做成了”的，都不算。每步按事件去重计数。"""
+    off = {r[0] for r in con.execute("SELECT segment_id FROM disabled")}
+    segs = {r["id"]: r for r in rows(con)}
+    done = outcomes(con)
+    good = lambda e, x, want: (s := segs.get(x["source"])) and s["event_id"] == e and s["use"] == "案例" and x["source"] not in off \
+        and x["quote"] in s["text"] and done.get(e) == want
+    keep = lambda d, want: {e: k for e, xs in d.items() if (k := [x for x in xs if good(e, x, want)])}
+    return [{"kind": s["kind"], "support": keep(s["support"], "做成了"), "counter": keep(s["counter"], "没做成")} for s in steps]
+
+
+def _mark(alive):
+    return hashlib.sha256(json.dumps(alive, ensure_ascii=False, sort_keys=True).encode()).hexdigest()[:16]
+
+
 def standards(con):
-    return [{**dict(r), "steps": json.loads(r["steps"])} for r in con.execute("SELECT * FROM standards ORDER BY version DESC")]
+    """所有版本，新的在前。批准过的版本，依据一变就自动失效；恢复依据也不会自动生效，要重新批准。"""
+    out = []
+    for r in con.execute("SELECT * FROM standards ORDER BY version DESC").fetchall():
+        r = {**dict(r), "steps": json.loads(r["steps"]), "trials": json.loads(r["trials"] or "[]")}
+        r["live"] = live(con, r["steps"])
+        enough = all(len(s["support"]) >= 2 for s in r["live"])
+        if r["status"] != DRAFT:
+            now = STOP if not enough else AGAIN if r["status"] in (STOP, AGAIN) or r["evidence_mark"] != _mark(r["live"]) else OK
+            if now != r["status"]:
+                with con:
+                    con.execute("UPDATE standards SET status=? WHERE version=?", (now, r["version"]))
+                r["status"] = now
+        r["enough"] = enough
+        out.append(r)
+    return out
+
+
+def set_disabled(con, segment_id, off):
+    with con:
+        if off:
+            con.execute("INSERT OR IGNORE INTO disabled VALUES(?,?)", (segment_id, time.strftime("%F %T")))
+        else:
+            con.execute("DELETE FROM disabled WHERE segment_id=?", (segment_id,))
+    standards(con)  # 立刻重算，不等下次打开页面
+
+
+def disabled(con):
+    return {r[0] for r in con.execute("SELECT segment_id FROM disabled")}
+
+
+def approve(con, version, who, not_needed, no_promise, trials):
+    """主管批准。依据、试判、例外缺一样都不能批准。批准过的内容不能再改，要改就存新版本。"""
+    r = next((x for x in standards(con) if x["version"] == version), None)
+    if not r or r["status"] == OK:
+        raise ValueError("这一版不能批准")
+    if not r["enough"]:
+        raise ValueError("有一步的有效依据不足 2 件")
+    if len(trials) < 4 or any(not t.get("主管判断") for t in trials):
+        raise ValueError("请先完成全部试判")
+    if r["approved_at"]:  # 重新批准时，规则内容保持原样
+        not_needed, no_promise = r["not_needed"], r["no_promise"]
+    if not (who or "").strip() or not (not_needed or "").strip() or not (no_promise or "").strip():
+        raise ValueError("请填写批准人代号，以及两种例外情况")
+    with con:
+        con.execute("UPDATE standards SET status=?, trials=?, approved_by=?, approved_at=?, evidence_mark=?, not_needed=?, no_promise=? WHERE version=?",
+                    (OK, json.dumps(trials, ensure_ascii=False), who.strip(), time.strftime("%F %T"), _mark(r["live"]), not_needed.strip(), no_promise.strip(), version))
+
+
+def active_standard(con):
+    """现在能用来出题和评价的版本。只看最新批准过的一版，它失效就返回 None，不悄悄退回旧版。"""
+    r = next((x for x in standards(con) if x["approved_at"]), None)
+    return r if r and r["status"] == OK else None

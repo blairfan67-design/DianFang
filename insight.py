@@ -1,4 +1,6 @@
 """从结果倒推：几件做成的事，背后是哪一步相同。模型只做选择题，正反例和支持数由程序计算。"""
+import re
+
 import model
 
 OUTCOMES = ["做成了", "没做成", "不清楚"]
@@ -87,3 +89,37 @@ def explain(step):
     text += [f"没做成的{e}：没{'、'.join(f['action'] for f in fs)}" for e, fs in step["counter"].items()]
     out, t = model.ask(EXPLAIN_PROMPT, "\n".join(text), model._obj(做法=model._s, 理由=model._s, 追问=model._s))
     return out, t["秒"]
+
+
+VERDICTS = ["做到了", "已知，不用问", "明确没做", "看不出"]
+_WHEN = r"(周|星期|礼拜)[一二三四五六日天]|[\d一二三四五六七八九十]+[点号日:：]|今天|明天|后天|今晚|明早|下午|上午|月底"
+
+
+def told_time(segments):
+    """材料里是否已经写明客户什么时候要。提问和承诺里出现的时间不算。"""
+    for s in segments:
+        for c in re.findall(r"[^，。；！？,;!?\n]+[？?]?", s["text"]):
+            if re.search(_WHEN, c) and re.search("要|前|最晚|截止", c) and not re.search("[？?]$|答应|保证|承诺|打算|问", c):
+                return c.strip()
+    return None
+
+
+def trial(kinds, segments):
+    """拿一段新材料对照岗位做法。没写就是看不出，不当成没做。返回 {步骤: (判断, 依据)}。"""
+    got, _ = model.extract(segments)
+    facts = [f for f in got["facts"] if f["quote_ok"]] + got["missed"]
+    names = {f"S{n}": bare(f["action"]) for n, f in enumerate(facts)}
+    kind = classify(names)[0]
+    out = {}
+    for k in kinds:
+        mine = [f for n, f in enumerate(facts) if kind[f"S{n}"] == k]
+        did = [f["quote"] for f in mine if f["state"] in ("做了", "自述")]
+        no = [f["quote"] for f in mine if f["state"] == "明确没做"]
+        known = told_time(segments) if k == "问清时间" else None
+        out[k] = ("做到了", did[0]) if did else ("已知，不用问", known) if known else ("明确没做", no[0]) if no else ("看不出", "")
+    return out
+
+
+def bare(action):
+    """“没问时间”归类时只看“问时间”，否定由状态字段保管。"""
+    return re.sub("^(没有?|未)", "", action)

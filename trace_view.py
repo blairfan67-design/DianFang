@@ -1,7 +1,6 @@
 """页面：从做成的结果倒推，找出几件事共同做对的那一步。"""
 import hashlib
 import html
-import re
 
 import streamlit as st
 
@@ -62,8 +61,7 @@ def prepare(con, events, box):
     for n, c in enumerate(use):
         box.progress(0.1 + 0.7 * n / len(use), f"AI 正在提取 {c['id']} 的动作（{n + 1}/{len(use)}）…")
         c["facts"] = draft_facts(con, c["id"], facts)
-    # “没问时间”归类时只看“问时间”，否定由状态字段保管
-    bare = lambda f: re.sub("^(没有?|未)", "", f["action"])
+    bare = lambda f: insight.bare(f["action"])
     todo = list(dict.fromkeys(bare(f) for c in use for f in c["facts"] if bare(f) not in kinds))
     for a in range(0, len(todo), 12):
         box.progress(0.85, "AI 正在给每一步归类…")
@@ -188,15 +186,17 @@ def save_form(con, shared, cases):
         limit = st.text_input("什么情况下不能答应客户", placeholder="由主管填写")
         st.caption("保存时，上面引用到的动作会一起记为“主管已确认”。请先核对原话。")
         if st.button("确认并存为草稿", type="primary", disabled=not steps):
+            cite = lambda f: {"source": f["source"], "quote": f["quote"]}
             used = {e for s, _, _ in steps for d in (s["support"], s["counter"]) for e in d}
             try:
-                store.save_standard(con, [{"kind": s["kind"], "action": do, "reason": why, "support": {e: [f["quote"] for f in fs] for e, fs in s["support"].items()},
-                                           "counter": {e: [f["quote"] for f in fs] for e, fs in s["counter"].items()}} for s, do, why in steps],
-                                    origin, known, limit, {c["id"]: c["facts"] for c in cases if c["id"] in used and not all(f["confirmed"] for f in c["facts"])})
+                store.save_standard(con, [{"kind": s["kind"], "action": do, "reason": why, "support": {e: [cite(f) for f in fs] for e, fs in s["support"].items()},
+                                           "counter": {e: [cite(f) for f in fs] for e, fs in s["counter"].items()}} for s, do, why in steps],
+                                    origin, known, limit, {c["id"]: c["facts"] for c in cases if c["id"] in used and not all(f["confirmed"] for f in c["facts"])},
+                                    {c["id"]: c["outcome"] for c in cases if c["id"] in used})
             except ValueError as e:
                 st.error(f"没有保存：{e}")
             else:
-                st.session_state.note = "已存为草稿。还要用边界案例试判，再由主管批准，才能用来面试"
+                st.session_state.note = "已存为草稿。下一步去“试判与批准”"
                 st.rerun()
 
 

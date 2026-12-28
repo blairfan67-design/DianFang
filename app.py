@@ -6,6 +6,7 @@ import hashlib
 
 import streamlit as st
 
+import approve_view
 import ingest
 import logic
 import model
@@ -36,8 +37,9 @@ def mark(text, quotes):
     return "".join(f"<mark>{html.escape(c)}</mark>" if h else html.escape(c) for c, h in zip(text, hit)).replace("</mark><mark>", "")
 
 
-if st.radio("页面", ["整理记录", "倒推关键一步"], horizontal=True, label_visibility="collapsed", key="view") == "倒推关键一步":
-    trace_view.render(con)
+view = st.radio("页面", ["整理记录", "倒推关键一步", "试判与批准"], horizontal=True, label_visibility="collapsed", key="view")
+if view != "整理记录":
+    (trace_view if view == "倒推关键一步" else approve_view).render(con)
     con.close()
     st.stop()
 

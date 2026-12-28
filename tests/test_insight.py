@@ -46,11 +46,11 @@ assert "甲-1" not in " ".join(m for m in md if "<mark>" in m)
 k = len(calls); a.run(); ok(); assert len(calls) == k  # 重跑不再调用模型
 press("确认并存为草稿")
 r = S.standards(con)[0]
-assert r["status"].startswith("草稿") and r["steps"][0]["support"] == {"E01": ["先问最晚收货日"], "E02": ["先确认最晚签收时间"]} and r["steps"][0]["counter"] == {"E03": ["没问时间"]}
+assert r["status"].startswith("草稿") and r["steps"][0]["support"] == {"E01": [{"source": "甲-2", "quote": "先问最晚收货日"}], "E02": [{"source": "乙-4", "quote": "先确认最晚签收时间"}]} and list(r["steps"][0]["counter"]) == ["E03"]
 assert r["reason_origin"] == "推测待核实" and all(S.facts(con, e)[0] and not S.facts(con, e)[1] for e in ("E01", "E02", "E03"))
 # 主管把 E02 改成没做成：只剩一件支持，结论消失
 next(x for x in a.selectbox if x.key == "o_E02_做成了").select("没做成").run(); ok()
-assert S.outcomes(con) == {"E02": "没做成"} and any("还没有找到" in i.value for i in a.info)
+assert S.outcomes(con) == {"E01": "做成了", "E02": "没做成", "E03": "没做成"} and any("还没有找到" in i.value for i in a.info)
 one = {"kind": "问清时间", "action": "x", "reason": "", "support": {"E01": ["q"]}, "counter": {}}
 two = {**one, "support": {"E01": ["q"], "E02": ["q"]}}
 for steps, bad in (([one], {}), ([{**two, "action": " "}], {}), ([two], {"E01": [{"source": "甲-2", "quote": "编的", "action": "a", "state": "做了", "found_by": "x"}]})):
