@@ -7,8 +7,8 @@ import sqlite3
 import time
 
 ROOT = pathlib.Path(__file__).parent
-CHANNELS = ["台账", "微信", "录音稿"]
-ROLES = ["登记", "员工", "客户", "主管", "不清楚"]
+CHANNELS = ["台账", "微信", "录音稿", "对话", "其他"]
+ROLES = ["员工", "客户", "主管", "记录", "登记", "不清楚"]
 USES = ["案例", "练习", "排除"]
 # D10 七行的归并结果，按方案 S2 人工核定
 D10_EVENTS = {"台账甲": "E01", "对话乙": "E02", "对话丙": "E03"}
@@ -65,8 +65,7 @@ def next_event(con):
     return f"E{max(nums, default=0) + 1:02d}"
 
 
-def add(con, event_id, channel, role, use, text, source):
-    """存一个手工录入的片段。同一出处的同一句话重复提交时返回 None。"""
+def _add(con, event_id, channel, role, use, text, source, result=None, origin="手工录入"):
     text, source = text.strip(), source.strip()
     if not text or not source:
         raise ValueError("原文和出处都要填写")
@@ -77,9 +76,30 @@ def add(con, event_id, channel, role, use, text, source):
     last = con.execute("SELECT max(CAST(substr(id, 3) AS INTEGER)) FROM events WHERE id LIKE '录-%'").fetchone()[0] or 0
     sid = f"录-{last + 1}"
     ok = _insert(con, id=sid, event_id=event_id if use == "案例" else None, channel=channel, role=role, text=text,
-                 result=None, use=use, origin="手工录入", source=f"{source}｜{channel}｜{role}：{text}")
-    con.commit()
+                 result=(result or "").strip() or None, use=use, origin=origin, source=f"{source}｜{channel}｜{role}：{text}")
     return sid if ok else None
+
+
+def add(con, *args, **kw):
+    """存一个手工录入的片段。同一出处的同一句话重复提交时返回 None。"""
+    with con:
+        return _add(con, *args, **kw)
+
+
+def add_draft(con, rows):
+    """存一批用户确认过的草稿。事件写“新事件 n”的，存的时候才分配编号。要么全部存入，要么都不存。"""
+    new, saved = {}, []
+    with con:
+        for r in rows:
+            e = r["事件"] if r["用途"] == "案例" else None
+            if e and e.startswith("新事件"):
+                if e not in new:
+                    new[e] = next_event(con)
+                e = new[e]
+            origin = "文件导入" if r["原文"].strip() == r["_原文"] else "文件导入，原文经人工改过"
+            if sid := _add(con, e, r["渠道"], r["说话人"], r["用途"], r["原文"], r["出处"], r["结果"], origin):
+                saved.append((sid, e))
+    return saved
 
 
 def move(con, sid, event_id):
