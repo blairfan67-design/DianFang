@@ -8,3 +8,11 @@ enableXsrfProtection = true
 [browser]
 serverAddress = "127.0.0.1"
 gatherUsageStats = false
+
+[client]
+toolbarMode = "minimal"
+
+[theme]
+primaryColor = "#17605B"
+textColor = "#1C2B2A"
+secondaryBackgroundColor = "#F3F6F5"

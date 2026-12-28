@@ -39,8 +39,8 @@ def last_result(con, event):
     return next((r["result"] for r in reversed(store.rows(con, event)) if r["result"]), "")
 
 
-def quote(e, f):
-    st.markdown(f"<b>{html.escape(e)}</b>　<mark>{html.escape(f['quote'])}</mark>　<small>{html.escape(f['source'])}"
+def quote(name, f):
+    st.markdown(f"{f'<b>{html.escape(name)}</b>　' if name else ''}<mark>{html.escape(f['quote'])}</mark>　<small>{html.escape(f['source'])}"
                 f"{'' if f['confirmed'] else ' · 待主管确认'}</small>", unsafe_allow_html=True)
 
 
@@ -100,24 +100,43 @@ def kind_editor(cases):
             st.rerun()
 
 
+def explain(step):
+    """给一步配上 AI 写的做法、理由和追问。同样的依据只写一次。"""
+    said = st.session_state.setdefault("t_said", {})
+    key = repr([(step["kind"], sorted((e, f["action"]) for d in (step["support"], step["counter"]) for e, fs in d.items() for f in fs))])
+    if key not in said:
+        said[key] = insight.explain(step)[0]
+    step["said"], step["key"] = said[key], hashlib.sha256(key.encode()).hexdigest()[:10]
+
+
+def evidence_of(steps, does, whys):
+    cite = lambda d: {e: [{"source": f["source"], "quote": f["quote"]} for f in fs] for e, fs in d.items()}
+    return [{"kind": s["kind"], "action": do, "reason": why, "support": cite(s["support"]), "counter": cite(s["counter"])} for s, do, why in zip(steps, does, whys)]
+
+
+def unconfirmed(cases, used):
+    return {c["id"]: c["facts"] for c in cases if c["id"] in used and not all(f["confirmed"] for f in c["facts"])}
+
+
 def show_step(step, cases):
     by = {c["id"]: c for c in cases}
+    name = lambda e: by[e]["about"]
     for e, fs in step["support"].items():
         for f in fs:
-            quote(e, f)
+            quote(name(e), f)
     if len(step["after"]) == len(step["support"]) and all(step["after"].values()):
         st.markdown("**做完这一步，才去做后面的：**")
         for e, f in step["after"].items():
-            st.text(f"{e}　{f['action']}")
+            st.text(f"{name(e)}　{f['action']}")
     for e, fs in step["counter"].items():
         st.markdown("**没做成的那件事，正好写明漏了这一步：**")
         for f in fs:
-            quote(e, f)
+            quote(name(e), f)
         st.text(f"结果：{by[e]['result']}")
     if step["also"]:
-        st.warning(f"{'、'.join(step['also'])} 没做成，但也做了这一步。它可能不是关键。")
+        st.warning(f"“{'”“'.join(map(name, step['also']))}”没做成，但也做了这一步。它可能不是关键。")
     if step["silent"]:
-        st.caption(f"{'、'.join(step['silent'])} 没做成，记录里没提这一步。没写不等于没做。")
+        st.caption(f"“{'”“'.join(map(name, step['silent']))}”没做成，记录里没提这一步。没写不等于没做。")
 
 
 def render(con):
@@ -147,22 +166,18 @@ def render(con):
         for col, e in zip(st.columns(min(len(top["support"]), 4)), top["support"]):
             c = next(c for c in won if c["id"] == e)
             with col.container(border=True):
-                st.text(f"{e}\n{c['about']}")
+                st.text(c["about"])
                 st.caption(f"结果：{c['result'] or '由主管判断为做成'}")
-        said = st.session_state.setdefault("t_said", {})
         for n, s in enumerate(shared):
-            key = repr([(s["kind"], sorted((e, f["action"]) for d in (s["support"], s["counter"]) for e, fs in d.items() for f in fs))])
             with st.container(border=True):
                 st.markdown(f"### {'它们都做对了同一步：' if n == 0 else '另外也都做了：'}{s['kind']}")
                 show_step(s, cases)
-                if key not in said:
-                    try:
-                        with st.spinner("AI 正在概括…"):
-                            said[key] = insight.explain(s)[0]
-                    except model.ModelUnavailable as e:
-                        st.error(str(e))
-                        said[key] = {"做法": "", "理由": "", "追问": ""}
-                s["said"], s["key"] = said[key], hashlib.sha256(key.encode()).hexdigest()[:10]
+                try:
+                    with st.spinner("AI 正在概括…"):
+                        explain(s)
+                except model.ModelUnavailable as e:
+                    st.error(str(e))
+                    return
                 st.markdown("**为什么可能有用（AI 推测，待核实）**")
                 st.text(s["said"]["理由"])
                 st.caption(f"可以问当事人：{s['said']['追问']}")
@@ -186,12 +201,9 @@ def save_form(con, shared, cases):
         limit = st.text_input("什么情况下不能答应客户", placeholder="由主管填写")
         st.caption("保存时，上面引用到的动作会一起记为“主管已确认”。请先核对原话。")
         if st.button("确认并存为草稿", type="primary", disabled=not steps):
-            cite = lambda f: {"source": f["source"], "quote": f["quote"]}
             used = {e for s, _, _ in steps for d in (s["support"], s["counter"]) for e in d}
             try:
-                store.save_standard(con, [{"kind": s["kind"], "action": do, "reason": why, "support": {e: [cite(f) for f in fs] for e, fs in s["support"].items()},
-                                           "counter": {e: [cite(f) for f in fs] for e, fs in s["counter"].items()}} for s, do, why in steps],
-                                    origin, known, limit, {c["id"]: c["facts"] for c in cases if c["id"] in used and not all(f["confirmed"] for f in c["facts"])},
+                store.save_standard(con, evidence_of(*zip(*steps)), origin, known, limit, unconfirmed(cases, used),
                                     {c["id"]: c["outcome"] for c in cases if c["id"] in used})
             except ValueError as e:
                 st.error(f"没有保存：{e}")

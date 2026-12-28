@@ -316,3 +316,13 @@ def active_standard(con):
     """现在能用来出题和评价的版本。只看最新批准过的一版，它失效就返回 None，不悄悄退回旧版。"""
     r = next((x for x in standards(con) if x["approved_at"]), None)
     return r if r and r["status"] == OK else None
+
+
+def remove(con, ids):
+    """撤销一次导入。只删文件导入的片段；没有片段了的事件，连同确认和结果一起清掉。"""
+    with con:
+        for i in ids:
+            con.execute("DELETE FROM events WHERE id=? AND origin LIKE '文件导入%'", (i,))
+        for t in ("facts", "supplements", "outcomes"):
+            con.execute(f"DELETE FROM {t} WHERE event_id NOT IN (SELECT event_id FROM events WHERE event_id IS NOT NULL)")
+    standards(con)

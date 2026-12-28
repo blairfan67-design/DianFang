@@ -34,7 +34,7 @@ def fake(prompt, text, schema, **kw):
     return {"kinds": {i: A if i in ("甲-2", "乙-4", "丙-1") else M.KINDS[1] for i in line}, "question": None, "facts": [x for x in pool if x["source"] in line]}, {"秒": 1}
 M.ask = fake
 con = S.connect(); S.seed(con)
-a = AppTest.from_file(str(ROOT / "app.py"), default_timeout=30).run()
+a = AppTest.from_file(str(ROOT / "app.py"), default_timeout=30); a.session_state["page"] = "detail"; a.run()
 def ok(): assert not a.exception, a.exception
 press = lambda label: (next(x for x in a.button if x.label == label).click().run(), ok())
 a.radio[0].set_value("倒推关键一步").run(); ok(); assert not calls

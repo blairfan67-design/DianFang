@@ -1,26 +1,47 @@
 """CogTrace 单页：导入片段、按事件归并、提取动作，每条都能对回原文和出处。"""
 import csv
-import html
-
 import hashlib
+import html
 
 import streamlit as st
 
 import approve_view
+import home_view
 import ingest
 import logic
 import model
+import quick_view
 import store
 import trace_view
 
 STATE_LABEL = {"做了": "✓ 做了", "明确没做": "✗ 明确没做", "计划": "… 只是计划", "指导": "→ 主管指导", "自述": "“ 自述"}
 
 st.set_page_config(page_title="CogTrace", layout="wide")
+st.html("""<style>
+.stMainBlockContainer{max-width:1040px;padding-top:3.5rem}
+[class*="st-key-door_"]:not(.st-key-door_detail) button{min-height:210px;justify-content:flex-start;align-items:flex-start;text-align:left;padding:1.5rem;border-radius:14px}
+[class*="st-key-door_"]:not(.st-key-door_detail) button:hover:enabled{background:#eef4f3}
+[class*="st-key-door_"] button strong{font-size:1.45rem}
+[class*="st-key-door_"] button p:last-child:not(:first-child){font-size:.85rem;opacity:.7;margin-top:2.2rem}
+.st-key-door_detail button{min-height:0}
+[class*="st-key-quick_"] [data-testid="stFileUploaderDropzone"]{min-height:240px;align-items:center;justify-content:center;border:2px dashed #7fa5a1;border-radius:14px}
+[class*="st-key-door_"]:not(.st-key-door_detail) button *{white-space:normal!important;overflow:visible!important;text-overflow:clip!important}
+[class*="st-key-door_"]:not(.st-key-door_detail) button [data-testid="stMarkdownContainer"]{display:block!important;width:100%}
+[class*="st-key-door_"]:not(.st-key-door_detail) button>*,[class*="st-key-door_"]:not(.st-key-door_detail) button>*>*{width:100%;justify-content:flex-start;text-align:left}
+[class*="st-key-door_"]:not(.st-key-door_detail) button p{display:block!important;margin:0 0 .5rem}
+[class*="st-key-quick_"] [data-testid="stFileUploaderDropzone"]{flex-direction:column;gap:1rem}
+[class*="st-key-quick_"] [data-testid="stFileUploaderDropzone"]::before{content:"把文件拖到这里";font-size:1.5rem;font-weight:600}
+[class*="st-key-quick_"] [data-testid="stFileUploaderDropzone"]>*:not(:has(button)):not(button):not(input){display:none}
+[class*="st-key-quick_"] [data-testid="stFileUploaderDropzone"] button p{font-size:0}
+[class*="st-key-quick_"] [data-testid="stFileUploaderDropzone"] button p::after{content:"或者点这里选文件";font-size:1rem}
+mark{background:#ffe9a8;padding:0 .15em}
+</style>""")
 con = store.connect()
 store.seed(con)
 
-st.title("这件事里，他到底做了什么？")
-st.caption("模拟数据 · 模型只在本机运行 · 结果须由主管核实")
+page = st.session_state.setdefault("page", "home")
+if page != "home":
+    st.button("← 回首页", type="tertiary", key="back", on_click=home_view.go, args=("home",))
 if note := st.session_state.pop("note", None):
     st.success(note)
 if goto := st.session_state.pop("goto", None):
@@ -37,6 +58,13 @@ def mark(text, quotes):
     return "".join(f"<mark>{html.escape(c)}</mark>" if h else html.escape(c) for c, h in zip(text, hit)).replace("</mark><mark>", "")
 
 
+if page != "detail":
+    {"home": home_view.render, "hire": home_view.hire, "learn": quick_view.render}[page](con)
+    con.close()
+    st.stop()
+
+st.title("记录和依据")
+st.caption("需要逐条核对或修改时才用。平时从首页进就够了。")
 view = st.radio("页面", ["整理记录", "倒推关键一步", "试判与批准"], horizontal=True, label_visibility="collapsed", key="view")
 if view != "整理记录":
     (trace_view if view == "倒推关键一步" else approve_view).render(con)
@@ -112,7 +140,7 @@ def import_panel():
         return
     st.markdown("**AI 整理好的草稿。直接点格子修改，确认后才会保存**")
     count = max(r["事件"] for r in rows)
-    shown = [{**{k: v for k, v in r.items() if k != "_原文"}, "事件": f"新事件 {r['事件']}"} for r in rows]
+    shown = [{**{k: v for k, v in r.items() if not k.startswith("_")}, "事件": f"新事件 {r['事件']}"} for r in rows]
     choice = lambda opts, **kw: st.column_config.SelectboxColumn(options=opts, required=True, **kw)
     sig = hashlib.sha256(repr([(r["出处"], r["_原文"], r["结果"]) for r in rows]).encode()).hexdigest()[:12]
     edited = st.data_editor(shown, key=f"draft_{n}_{sig}", hide_index=True, width="stretch", disabled=["请核对", "出处"],

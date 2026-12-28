@@ -1,0 +1,250 @@
+"""总结经验：拖进来 → 看一页结论 → 点一次批准。能自动的都自动，拿不准的才问，最多三个问题。"""
+import hashlib
+import html
+import json
+
+import streamlit as st
+
+import ingest
+import insight
+import model
+import store
+import trace_view
+
+MAX_ASK = 3
+SEEDS = ("官方模拟", "自编模拟")
+KNOWN = "客户已经说清楚的，不再重复问"
+LIMIT = "还没核实能不能做到之前，不答应客户"
+
+
+def reset():
+    for k in ("q", "q_drop_n"):
+        st.session_state[k] = {} if k == "q" else st.session_state.get(k, 0) + 1
+
+
+def render(con):
+    q = st.session_state.setdefault("q", {})
+    st.title("哪一步做对了？")
+    if "events" not in q:
+        if "rows" not in q:
+            st.caption("把工作记录拖进来，剩下的交给 AI。Excel、CSV、Word、TXT 都可以。")
+            take_files(con, q)
+            return
+        if not ask_people(con, q):
+            return
+    if ask_outcomes(con, q):
+        conclude(con, q)
+
+
+def take_files(con, q):
+    files = st.file_uploader("工作记录", type=ingest.TYPES, accept_multiple_files=True, label_visibility="collapsed",
+                             key=f"quick_{st.session_state.get('q_drop_n', 0)}")
+    st.caption("只在这台电脑上处理。请先去掉客户姓名和电话。")
+    if not files:
+        if st.button("没有文件？先用示例看看"):
+            q["events"], q["note"], q["asked"] = ["E01", "E02", "E03"], ["用的是官方模拟记录，不是真实案例"], 0
+            st.rerun()
+        return
+    box, rows, notes, base = st.empty(), [], [], 0
+    known = {r["text"] for r in store.rows(con)}
+    try:
+        for f in files:
+            box.progress(0.1, f"正在读 {f.name}…")
+            try:
+                raw = ingest.read(f.name, f.getvalue())
+            except ingest.Unreadable as e:
+                notes.append(f"{f.name} 没有读取：{e}")
+                continue
+            if raw.get("note"):
+                notes.append(raw["note"])
+            table = "header" in raw
+            if table:
+                cols, _ = ingest.guess_columns(raw)
+                notes.append(f"{f.name}：把“{cols['原文']}”当作经过，" + (f"“{cols['结果']}”当作结果" if cols["结果"] != ingest.NONE else "没找到写结果的列"))
+                segs = ingest.split_table(raw, cols)
+            else:
+                segs = ingest.split_lines(raw["lines"])
+            room = ingest.MAX_SEGMENTS - len(rows)
+            if len(segs) > room:
+                notes.append(f"{f.name} 太长，只用了前 {room} 段，还有 {len(segs) - room} 段没有用")
+                segs = segs[:room]
+            if not segs:
+                continue
+            labels, _ = ingest.label(segs, lambda n: box.progress(0.2 + 0.7 * n / len(segs), f"AI 正在看 {f.name}…"))
+            part = ingest.draft(f.name, segs, labels, table, known)
+            for r in part:
+                r["事件"] += base
+            base = max(r["事件"] for r in part)
+            rows += part
+    except model.ModelUnavailable as e:
+        box.empty()
+        st.error(f"{e}。文件没有保存。")
+        return
+    box.empty()
+    if not rows:
+        for n in notes:
+            st.error(n)
+        return
+    q.update(rows=rows, note=notes, asked=0)
+    st.rerun()
+
+
+def ask_people(con, q):
+    """名字对应的身份只问一次，AI 先勾好，对的话点一下就行。返回是否已经入库。"""
+    guess = {}
+    for r in q["rows"]:
+        if r["_说话人"] and "身份是 AI 猜的" in r["请核对"]:
+            guess[r["_说话人"]] = r["说话人"]
+    if guess and "people" not in q:
+        st.subheader("哪些是自己人？")
+        st.caption("AI 先猜好了，不对就点一下改掉。没选的当作客户。")
+        mine = st.pills("自己人", list(guess), selection_mode="multi", default=[n for n, r in guess.items() if r in ("员工", "主管")], label_visibility="collapsed")
+        if st.button("对，继续", type="primary"):
+            q["people"], q["asked"] = mine, q["asked"] + 1
+            st.rerun()
+        return False
+    for r in q["rows"]:
+        if r["_说话人"] in guess:
+            r["说话人"] = (guess[r["_说话人"]] if guess[r["_说话人"]] == "主管" else "员工") if r["_说话人"] in q["people"] else "客户"
+    q["saved"] = store.add_draft(con, [{**r, "事件": f"新事件 {r['事件']}"} for r in q["rows"] if r["保存"]])
+    # 结论用你自己导入的材料，不和示例混在一起；拖进来的就是示例时才用示例
+    again = {r["原文"] for r in q["rows"] if not r["保存"]}
+    q["events"] = list(dict.fromkeys(r["event_id"] for r in store.rows(con) if r["event_id"] and (r["origin"] not in SEEDS or r["text"] in again)))
+    if again:
+        q["note"].append(f"{len(again)} 段以前存过，没有重复保存")
+    return True
+
+
+def ask_outcomes(con, q):
+    """只问没写结果的事，一次一件。问满了就不再打扰，剩下的不采用。"""
+    told, skipped = store.outcomes(con), q.setdefault("skipped", [])
+    todo = [e for e in q["events"] if e not in told and e not in skipped and not trace_view.last_result(con, e)]
+    if not todo or q["asked"] >= MAX_ASK:
+        return True
+    e = todo[0]
+    st.subheader("这件事最后做成了吗？")
+    for r in store.rows(con, e)[-4:]:
+        st.text(f"{r['role']}：{r['text']}")
+    for col, o in zip(st.columns(3), ("做成了", "没做成", "不知道")):
+        if col.button(o, key=f"ask_{e}_{o}", width="stretch"):
+            q["asked"] += 1
+            if o == "不知道":
+                skipped.append(e)
+            else:
+                store.set_outcome(con, e, o)
+            st.rerun()
+    return False
+
+
+def conclude(con, q):
+    box = st.empty()
+    try:
+        cases = trace_view.prepare(con, q["events"], box)
+        steps = [s for s in insight.compare(cases) if s["shared"] and not s["also"]][:2]
+        for n, s in enumerate(steps):
+            box.progress(0.9, "AI 正在写结论…")
+            trace_view.explain(s)
+        tried = try_all(steps, box) if steps else []
+    except model.ModelUnavailable as e:
+        box.empty()
+        st.error(f"{e}。材料已保存，恢复后刷新即可继续。")
+        return
+    box.empty()
+    name = {c["id"]: c["about"] for c in cases}
+    won = [c for c in cases if c["outcome"] == "做成了"]
+    unused = [c for c in cases if c["outcome"] == "不清楚"]
+    if not steps:
+        st.subheader("还没找到共同做对的一步")
+        st.write(f"有 {len(won)} 件做成的事。至少要有两件做了同一步，才敢下结论。多拖几份记录进来试试。")
+    else:
+        top = steps[0]
+        st.subheader(f"{len(top['support'])} 件做成的事，都做了同一步：{top['kind']}")
+        for e, fs in top["support"].items():
+            nxt = top["after"].get(e)
+            with st.container(border=True):
+                said(name[e], fs[0]["quote"])
+                st.caption((f"然后才{nxt['action']} → " if nxt else "") + f"结果：{next(c['result'] for c in cases if c['id'] == e) or '你判断为做成了'}")
+        for e, fs in top["counter"].items():
+            with st.container(border=True):
+                st.markdown("**没做成的这件，正好漏了它**")
+                said(name[e], fs[0]["quote"])
+                st.caption(f"结果：{next(c['result'] for c in cases if c['id'] == e)}")
+        approve_box(con, cases, steps, tried)
+    with st.expander("看依据"):
+        for s in steps:
+            st.markdown(f"**{s['kind']}**")
+            trace_view.show_step(s, cases)
+            st.caption(f"为什么可能有用（AI 推测，待核实）：{s['said']['理由']}")
+        if tried:
+            wrong = sum(t["预先定的答案"] not in ("没有", t["AI 判断"]) for t in tried)
+            st.caption(f"批准前已用 {len({t['材料'] for t in tried})} 句容易误判的话试过，" + (f"AI 判错 {wrong} 处" if wrong else "没有判错"))
+        for n in q["note"]:
+            st.caption(n)
+        for c in unused:
+            st.caption(f"没有采用：{c['about']}（不知道最后做成没有）")
+        if steps:
+            st.caption("这些事有共同点，不能证明就是这一步带来了结果。")
+    a, b = st.columns(2)
+    if a.button("再拖一份记录", width="stretch"):
+        reset()
+        st.rerun()
+    if q.get("saved") and b.button(f"撤销这次导入（{len(q['saved'])} 段）", width="stretch"):
+        store.remove(con, [s for s, _ in q["saved"]])
+        reset()
+        st.session_state.note = "已撤销这次导入"
+        st.rerun()
+
+
+def said(about, quote):
+    """这件事是什么，以及当时的原话。原话已经在里面时，只标出来，不写两遍。"""
+    q = f"<mark>{html.escape(quote)}</mark>"
+    st.markdown(html.escape(about).replace(html.escape(quote), q, 1) if quote in about else f"{html.escape(about)}<br>{q}", unsafe_allow_html=True)
+
+
+def try_all(steps, box):
+    """批准前自动试判。同一组步骤只跑一次。"""
+    kinds, cache = [s["kind"] for s in steps], st.session_state.setdefault("q_trials", {})
+    preset, rows = json.loads((store.ROOT / "data/trials.json").read_text(encoding="utf-8"))["边界"], []
+    for n, c in enumerate(preset):
+        key = (tuple(kinds), c["text"])
+        if key not in cache:
+            box.progress(0.92 + 0.02 * n, "正在用容易误判的话检查一遍…")
+            cache[key] = insight.trial(kinds, [{"id": "新-1", "role": "记录", "text": c["text"]}])
+        for k in kinds:
+            want = c["应为"].get(k)
+            rows.append({"材料": c["text"], "步骤": k, "AI 判断": cache[key][k][0], "预先定的答案": want or "没有",
+                         "主管判断": want or "未逐条判断", "AI 依据": cache[key][k][1], "说明": "一次批准，主管没有逐条修改"})
+    return rows
+
+
+def approve_box(con, cases, steps, tried):
+    sig = hashlib.sha256(repr([(s["kind"], sorted(s["support"])) for s in steps]).encode()).hexdigest()[:8]
+    with st.container(border=True):
+        st.markdown("**以后就按这个做**")
+        lines = st.container()
+        with st.expander("改几个字"):
+            does = [st.text_input(f"第 {n} 步", s["said"]["做法"], key=f"qa_{sig}_{n}") for n, s in enumerate(steps, 1)]
+            known = st.text_input("什么时候不用做", KNOWN, key=f"qk_{sig}")
+            limit = st.text_input("什么时候不能答应", LIMIT, key=f"ql_{sig}")
+        for n, d in enumerate(does, 1):
+            lines.text(f"{n}. {d}")
+        lines.text(f"不用做：{known}\n不能答应：{limit}")
+        lines.caption("前面是 AI 从记录里总结的，后两条是系统建议的，批准后算你补充的。")
+        last = next((r["approved_by"] for r in store.standards(con) if r["approved_by"]), "")
+        who = st.text_input("你的代号", last, key=f"qw_{sig}", placeholder="例如 M1，不用写真名")
+        if st.button("批准", type="primary", width="stretch"):
+            if not (who.strip() and known.strip() and limit.strip() and all(d.strip() for d in does)):
+                st.error("还差你的代号，或者有一格是空的")
+                return
+            used = {e for s in steps for d in (s["support"], s["counter"]) for e in d}
+            try:
+                v = store.save_standard(con, trace_view.evidence_of(steps, does, [s["said"]["理由"] for s in steps]), "推测待核实", known, limit,
+                                        trace_view.unconfirmed(cases, used), {c["id"]: c["outcome"] for c in cases if c["id"] in used})
+                store.approve(con, v, who, known, limit, tried)
+            except ValueError as e:
+                st.error(f"没有批准：{e}")
+                return
+            st.session_state.note = "已批准，可以拿来招人了"
+            reset()
+            st.session_state.page = "hire"
+            st.rerun()

@@ -17,7 +17,7 @@ def fake(prompt, text, schema, **kw):
 M.ask = fake
 
 con = S.connect(); S.seed(con)
-a = AppTest.from_file(str(ROOT / "app.py"), default_timeout=30).run()
+a = AppTest.from_file(str(ROOT / "app.py"), default_timeout=30); a.session_state["page"] = "detail"; a.run()
 def ok():
     assert not a.exception, a.exception
     return a

@@ -44,7 +44,7 @@ assert "手机号" in d[0]["请核对"] and d[0]["说话人"] == "不清楚"
 # 页面：拖入 → 修改 → 保存；确认前不入库；重跑不再调用模型
 from streamlit.testing.v1 import AppTest
 con = S.connect(); S.seed(con)
-a = AppTest.from_file(str(ROOT / "app.py"), default_timeout=30).run()
+a = AppTest.from_file(str(ROOT / "app.py"), default_timeout=30); a.session_state["page"] = "detail"; a.run()
 csv = "材料,模拟记录,结果\n台账壬,客户要换货,\n台账壬,没查库存就答应了,缺货\n台账癸,我周末喜欢爬山,\n".encode()
 a.file_uploader[0].upload("新.csv", csv, "text/csv").run() if hasattr(a.file_uploader[0], "upload") else a.file_uploader[0].set_value([("新.csv", csv, "text/csv")]).run()
 assert not a.exception, a.exception
@@ -74,7 +74,7 @@ assert len(S.rows(con)) == n
 
 # 模型停掉：原文照抄，提示人工填写
 model.ask = real_ask; model.URL = "http://127.0.0.1:9/"
-a = AppTest.from_file(str(ROOT / "app.py"), default_timeout=30).run()
+a = AppTest.from_file(str(ROOT / "app.py"), default_timeout=30); a.session_state["page"] = "detail"; a.run()
 u = a.file_uploader[0]; (u.upload if hasattr(u, "upload") else u.set_value)(*(("乙.txt", "客户：灯坏了".encode(), "text/plain") if hasattr(u, "upload") else ([("乙.txt", "客户：灯坏了".encode(), "text/plain")],)))
 a.run(); assert not a.exception, a.exception
 assert any("本地模型不可用" in e.value for e in a.error) and any(x.label == "确认并保存 1 段" for x in a.button)

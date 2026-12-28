@@ -10,7 +10,7 @@ if "--more" in sys.argv:  # 再加入报修单三件事
     p = R / "data/samples/新留出_报修.csv"; raw = I.read(p.name, p.read_bytes())
     segs = I.split_table(raw, {"原文": "详情", "结果": "处理结果", "事件": "单号", "说话人": I.NONE})
     S.add_draft(con, [{**r, "事件": f"新事件 {r['事件']}"} for r in I.draft(p.name, segs, [{"说话人": "记录", "用途": "案例", "新事": False}] * len(segs), True)])
-a = AppTest.from_file(str(R / "app.py"), default_timeout=120).run()
+a = AppTest.from_file(str(R / "app.py"), default_timeout=120); a.session_state["page"] = "detail"; a.run()
 a.radio[0].set_value("倒推关键一步").run(); t = time.time()
 next(b for b in a.button if b.label == "从结果倒推").click().run()
 assert not a.exception, a.exception

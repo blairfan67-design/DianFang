@@ -5,7 +5,7 @@ tmp = tempfile.TemporaryDirectory()
 os.environ["COGTRACE_DB"] = os.path.join(tmp.name, "t.db")
 from streamlit.testing.v1 import AppTest
 
-a = AppTest.from_file(str(ROOT / "app.py"), default_timeout=30).run()
+a = AppTest.from_file(str(ROOT / "app.py"), default_timeout=30); a.session_state["page"] = "detail"; a.run()
 assert not a.exception, a.exception
 box = lambda label: next(x for x in a.selectbox if x.label == label)
 press = lambda label: next(x for x in a.button if x.label == label).click().run()

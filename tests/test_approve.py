@@ -47,7 +47,7 @@ S.set_disabled(con, "丙-1", False)
 want = {c["text"]: c["应为"] for c in __import__("json").loads((ROOT / "data/trials.json").read_text())["边界"]}
 real, I.trial = I.trial, lambda kinds, segs: {k: ("看不出" if segs[0]["text"].startswith("周五") else want.get(segs[0]["text"], {}).get(k, "看不出"), "") for k in kinds}
 S.save_standard(con, [A, B], "推测待核实", "", "", {}, won)
-a = AppTest.from_file(str(ROOT / "app.py"), default_timeout=30).run()
+a = AppTest.from_file(str(ROOT / "app.py"), default_timeout=30); a.session_state["page"] = "detail"; a.run()
 def ok(): assert not a.exception, a.exception
 btn = lambda l: next(b for b in a.button if b.label == l)
 a.radio[0].set_value("试判与批准").run(); ok()

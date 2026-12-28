@@ -226,7 +226,7 @@ def draft(name, segs, labels, is_table, known_texts=()):
             check.append("库里已有同样的话，默认不存")
         rows.append({"保存": not dup, "事件": event, "说话人": role, "原文": s["text"], "结果": s["result"], "用途": use,
                      "渠道": channel_of(name, s, is_table), "请核对": "；".join(check),
-                     "出处": f"{name} 第 {s['line']} 行", "_原文": s["text"]})
+                     "出处": f"{name} 第 {s['line']} 行", "_原文": s["text"], "_说话人": s["speaker"]})
     # 事件重新编号：只有闲聊或练习的组不占号，后面的号连续
     order = {}
     for r in rows:
