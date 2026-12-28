@@ -19,7 +19,11 @@ assert sum(row["净实收"] for row in demo["staff"]) == demo["net"]
 assert {s["员工"] for s in demo["staff"]} == {"M01", "M03", "M05"}
 receipt = next(t for t in demo["receipts"] if t["小票号"] == "S1505")
 assert receipt["员工"] == "M01" and receipt["时间"] == "15:20:00" and receipt["实收"] == receipt["应收"] == 18
-assert pos.analyze(day, *pos.samples(day)) == {**demo, "demo": False}
+copy = pos.analyze(day, *pos.samples(day))
+assert copy["batch"] != demo["batch"]
+assert copy == {**demo, "demo": False, "batch": copy["batch"]}
+for sku in demo["stock"]:
+    assert sum(x["净售"] for x in demo["details"] if x["SKU"] == sku["SKU"]) == sku["净售"]
 
 header = ",".join(pos.RECEIPT_FIELDS) + "\n"
 stock = (",".join(pos.STOCK_FIELDS) + "\n2026-12-28,001,钢笔,5,1,4,2\n2026-12-28,002,铅笔,1,0,0,1\n")

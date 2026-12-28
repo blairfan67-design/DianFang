@@ -1,5 +1,6 @@
 """CogTrace 单店工作台。独立于接待案例库，所有外部数据按日、按来源切换。"""
 from datetime import date
+from hashlib import sha256
 from html import escape
 from pathlib import Path
 
@@ -63,13 +64,18 @@ def alert_list(items):
     st.html(content)
 
 
-def home(plan, cash, release):
+def home(plan, cash, release, logs):
     total = sum(r["flow"] for r in plan["rows"])
-    issues = len(cash["alerts"])
+    states = {r["item"]:r["state"] for r in logs}
+    pending = [a for i,a in enumerate(cash["alerts"]) if states.get(i) != "已核对"]
+    issues = len(pending)
+    tickets = [a for a in pending if a["类型"] == "小票应实差"]
+    mismatch = sum(a["类型"] == "盘点差异" for a in pending)
+    low = issues - mismatch - len(tickets)
     metrics([("预计进店客流", f"{total:,}", "人次  ·  09:00 – 19:00"),
              ("排班缺口 · 人时", f"{plan['fixed_gap']} → {plan['gap']}", f"固定班 → 潮汐班  ·  共 {plan['hours']} 人时", plan["gap"]),
              ("当日净实收 · 元", f"{cash['net']:,.2f}", f"{cash['sales']} 笔销售  ·  {cash['returns']} 笔退货"),
-             ("经营提醒", issues, f"收银 {cash['cash_alerts']}   ·   盘差 {cash['mismatch']}   ·   补货 {cash['low']}", issues)])
+             ("待核对提醒", issues, f"收银 {len(tickets)}   ·   盘差 {mismatch}   ·   补货 {low}", issues)])
     left, right = st.columns([1.55, 1], gap="medium")
     with left, st.container(key="shop_card_chart"):
         plot(plan)
@@ -77,13 +83,13 @@ def home(plan, cash, release):
     with right, st.container(key="shop_card_todo"):
         st.subheader("店长待办", anchor=False)
         notes = [("收银时段缺人" if plan["cashier_gap"] else "确认排班建议", plan["suggestions"][0], plan["gap"] or plan["cashier_gap"])]
-        if cash["cash_alerts"]:
-            item = next(a for a in cash["alerts"] if a["类型"] == "小票应实差")
+        if tickets:
+            item = tickets[0]
             notes.append((f"核对小票 {item['对象']}", item["情况"] + "，请查支付流水。", True))
-        if cash["mismatch"] or cash["low"]:
-            notes.append(("复盘库存", f"{cash['mismatch']} 种商品盘点有差异，{cash['low']} 种达到补货线。", True))
+        if mismatch or low:
+            notes.append(("复盘库存", f"还有 {mismatch} 种商品待复盘，{low} 种待确认补货。", True))
         if not issues:
-            notes.append(("收银与库存已核对", "当前文件没有触发差异或补货提醒。", False))
+            notes.append(("收银与库存", "本批已无待核对事项，原始差异仍可回看。", False))
         notes.append(("复盘收银服务", f"第 {release['version']} 版可用于练习，实际表现另行观察。" if release
                       else "待核对高峰分流和异常支付的处理记录。", False))
         alert_list(notes)
@@ -153,16 +159,50 @@ def schedule(day, plan):
                        "可收银": "是" if r["cashier"] else "否"} for k,r in roster.STAFF.items()], hide_index=True, width="stretch")
 
 
-def cash_view(cash):
+def handover_view(db, cash, logs):
+    states = {r["item"]:r["state"] for r in logs}
+    alerts = [dict(a,交班状态=states.get(i,"待核对")) for i,a in enumerate(cash["alerts"])]
+    st.dataframe(alerts, hide_index=True, width="stretch")
+    sig = sha256(cash["batch"].encode()).hexdigest()[:16]
+    idx = st.selectbox("选择待办，查看关联交易", list(range(len(alerts))),
+                       format_func=lambda i: f"{alerts[i]['类型']} · {alerts[i]['对象']}", key=f"issue_{sig}")
+    item = alerts[idx]
+    if item["类型"] == "小票应实差":
+        rows = [r for r in cash["details"] if r["小票号"] == item["对象"]]
+    else:
+        rows = [r for r in cash["details"] if f"{r['SKU']} · {r['品名']}" == item["对象"]]
+    if rows:
+        with st.expander(f"查看关联的 {len(rows)} 条商品明细"):
+            st.dataframe(rows, hide_index=True, width="stretch")
+    with st.form(f"issue_note_{sig}_{idx}_{len(logs)}"):
+        a, b = st.columns([2,1])
+        status = a.radio("交班状态", pos.STATES, horizontal=True, index=pos.STATES.index(item["交班状态"]))
+        manager = b.text_input("店长代号", max_chars=24)
+        note = st.text_input("核对依据或交班事项", max_chars=240, placeholder="核对了什么、还需谁跟进。请勿填写顾客信息。")
+        if st.form_submit_button("记录交班", type="primary"):
+            try:
+                pos.handovers(db, cash, (idx, status, note, manager))
+            except ValueError as e:
+                st.error(str(e))
+            else:
+                ss.shop_message = "本机已记录交班。原始收银金额与库存保持不变。"
+                st.rerun()
+    if logs:
+        with st.expander("本批交班历史"):
+            st.dataframe([{"时间":r["changed"],"事项":alerts[r["item"]]["对象"],"状态":r["state"],
+                           "记录":r["evidence"],"店长":r["manager"]} for r in reversed(logs)], hide_index=True, width="stretch")
+
+
+def cash_view(db, cash, logs):
     metrics([("净实收 · 元", f"{cash['net']:,.2f}", f"净应收 {cash['due']:,.2f} 元"),
-             ("小票应实差 · 元", f"{cash['gap']:+,.2f}", f"{cash['cash_alerts']} 张需核对", cash['cash_alerts']),
+             ("小票应实差 · 元", f"{cash['gap']:+,.2f}", f"{cash['cash_alerts']} 张存在差异", cash['cash_alerts']),
              ("销售单", cash["sales"], f"另有 {cash['returns']} 笔退货"),
              ("实盘与补货", f"{cash['mismatch']} 种盘差", f"{cash['low']} 种达到预警线", cash["mismatch"])])
     with st.container(key="shop_card_pos"):
         st.subheader("交班核对", anchor=False)
         st.caption(pos.NOTE)
         if cash["alerts"]:
-            st.dataframe(cash["alerts"], hide_index=True, width="stretch")
+            handover_view(db, cash, logs)
         else:
             st.success("未触发收银和库存提醒。")
         st.subheader("商品库存", anchor=False)
@@ -181,7 +221,7 @@ def cash_view(cash):
 
 
 def performance(day, totals, db, release, demo):
-    scope = "sample" if demo else "imported"
+    scope = "sample" if demo else "imported_" + ss.month_batch
     with st.container(key="shop_card_month"):
         st.subheader(f"{day.month} 月门店表现", anchor=False)
         st.caption(f"统计至 {day} · 按员工汇总原始数量，差错仅计已核实单据。未收银或未分配课程时保留空缺。")
@@ -277,6 +317,7 @@ def data_sources(day):
                 result = pos.analyze(day, *values)
             else:
                 result = month.aggregate(values[0], day, roster.STAFF)
+                ss.month_batch = sha256(values[0]).hexdigest()
         except ValueError as e:
             st.error(f"没有替换原数据。{e}")
         else:
@@ -322,8 +363,9 @@ def main():
         plan = roster.plan(inputs.get("客流", roster.FLOW), ss.capacity, ss.away, ss.minimum)
     if section in ("overview","cash"):
         cash = inputs.get("收银与库存") or pos.analyze(day)
+        logs = pos.handovers(db,cash)
     if section == "overview":
-        home(plan,cash,release)
+        home(plan,cash,release,logs)
         if ("客流" in inputs) == ("收银与库存" in inputs):
             with st.expander("分时对照 · 预计进店、建议排班与实际小票"):
                 st.caption("小票按销售单号去重。预计进店量和实际购买笔数口径不同，不用小票量推算进店人数。")
@@ -333,7 +375,7 @@ def main():
     elif section == "schedule":
         schedule(day,plan)
     elif section == "cash":
-        cash_view(cash)
+        cash_view(db,cash,logs)
     elif section == "talent":
         with st.container(key="shop_card_talent"):
             teaching.render(day,db)

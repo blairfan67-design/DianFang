@@ -75,8 +75,22 @@ assert not app.session_state["imports"]["收银与库存"]["demo"]
 assert len(app.dataframe) == 1 and sum(app.dataframe[0].value["预计进店"]) == sum(shifts.HOURS)
 button("home_cash")
 assert len(app.dataframe[0].value) == 4
-app.text_input[0].input("S1505").run()
+field("按小票号筛选", "S1505")
+app.run()
 assert len(app.dataframe[-1].value) == 1
+click("记录交班")
+assert app.error
+app.radio[0].set_value("已核对")
+field("店长代号", "店长A")
+field("核对依据或交班事项", "模拟复核，保留差额记录")
+click("记录交班")
+assert app.dataframe[0].value.iloc[0]["交班状态"] == "已核对"
+assert pos.handovers(path,pos.analyze(day,receipts,stocks))[0]["manager"] == "店长A"
+assert not pos.handovers(path,pos.analyze(day))
+assert app.session_state["imports"]["收银与库存"]["gap"] == -2
+app.selectbox[0].select(1).run()
+check()
+assert set(app.dataframe[1].value["SKU"]) == {"P01"}
 button("clear_imports")
 button("nav_month")
 assert app.info and not any(b.label == "保存月度复核" for b in app.button)

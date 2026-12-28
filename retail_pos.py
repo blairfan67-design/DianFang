@@ -1,7 +1,10 @@
 """店长对账。仅在内存中核对同日 CSV，不接真实 POS，不收款或写回结算、库存。"""
 import csv
+import hashlib
 import io
 import re
+import sqlite3
+from contextlib import closing
 from datetime import datetime
 from decimal import Decimal
 
@@ -115,7 +118,7 @@ def _inventory(blob, day):
 
 
 def _tickets(blob, day, items):
-    tickets, seen = {}, set()
+    tickets, seen, details = {}, set(), []
     for where, row in _rows(blob, RECEIPT_FIELDS, "小票"):
         code, kind, sku = row["小票号"], row["类型"], row["SKU"]
         line = code, _integer(row, "行号", where, positive=True)
@@ -131,10 +134,14 @@ def _tickets(blob, day, items):
         if any(ticket[k] != value for k, value in info.items()):
             raise ValueError(f"{where}与同一张小票的时间、类型或员工不一致")
         sign = 1 if kind == "销售" else -1
-        items[sku]["净售"] += sign * _integer(row, "数量", where, positive=True)
+        num = sign * _integer(row, "数量", where, positive=True)
+        items[sku]["净售"] += num
+        detail = {**info, "行号": line[1], "SKU":sku, "品名":items[sku]["品名"], "净售": num}
         for key in ("应收", "实收"):
-            ticket[key] += sign * _money(row, key, where)
-    return sorted(tickets.values(), key=lambda x: x["时间"])
+            detail[key] = sign * _money(row, key, where)
+            ticket[key] += detail[key]
+        details.append(detail)
+    return sorted(tickets.values(), key=lambda x: x["时间"]), details
 
 
 def analyze(day, receipts=None, stocks=None):
@@ -145,7 +152,9 @@ def analyze(day, receipts=None, stocks=None):
     elif receipts is None or stocks is None:
         raise ValueError("请同时导入当日小票明细和库存快照")
     items = _inventory(stocks, day)
-    tickets = _tickets(receipts, day, items)
+    tickets, details = _tickets(receipts, day, items)
+    # 不同营业日、不同文件、内置样例与导入副本均各自交班，不能沿用另一批的结论。
+    batch = f"{day}:{demo}:{hashlib.sha256(receipts).hexdigest()}:{hashlib.sha256(stocks).hexdigest()}"
     hourly, alerts, staff = [0] * 10, [], {}
     due = net = Decimal("0.00")
     for t in tickets:
@@ -178,6 +187,27 @@ def analyze(day, receipts=None, stocks=None):
             alerts.append({"类型": state[-1], "对象": name, "情况": f"实盘 {item['实盘']} 件，预警线 {item['预警线']} 件",
                            "建议": "确认可售库存与在途数量，再决定补货"})
         item["状态"] = "、".join(state) or "正常"
-    return dict(demo=demo, net=net, due=due, gap=net-due, sales=sum(hourly), returns=len(tickets)-sum(hourly),
+    return dict(demo=demo, batch=batch, details=details, net=net, due=due, gap=net-due, sales=sum(hourly), returns=len(tickets)-sum(hourly),
                 hourly=hourly, receipts=tickets, stock=list(items.values()), staff=list(staff.values()),
                 alerts=alerts, cash_alerts=cash_alerts, low=low, mismatch=mismatch)
+
+
+STATES = ("待核对", "交下一班", "已核对")
+
+
+def handovers(path, cash, update=None):
+    """只追加店长交班说明，报表金额和库存始终来自导入文件。"""
+    with closing(sqlite3.connect(path)) as con, con:
+        con.row_factory = sqlite3.Row
+        con.execute("""CREATE TABLE IF NOT EXISTS handovers (
+            id INTEGER PRIMARY KEY, batch TEXT, item INTEGER, state TEXT,
+            evidence TEXT, manager TEXT, changed TEXT DEFAULT (datetime('now','localtime')))""")
+        if update:
+            item, state, note, manager = update
+            if item not in range(len(cash["alerts"])) or state not in STATES:
+                raise ValueError("请重新选择本批提醒。")
+            if not note.strip() or not manager.strip():
+                raise ValueError("请记录核对依据或交班事项，并填写店长代号。")
+            con.execute("INSERT INTO handovers(batch,item,state,evidence,manager) VALUES (?,?,?,?,?)",
+                        (cash["batch"], item, state, note.strip(), manager.strip()))
+        return [dict(r) for r in con.execute("SELECT * FROM handovers WHERE batch=? ORDER BY id", (cash["batch"],))]
