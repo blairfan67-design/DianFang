@@ -17,7 +17,11 @@ def render(con):
     if not every:
         st.info("还没有草稿。请先到“倒推关键一步”，把找到的做法存为草稿。")
         return
-    v = st.selectbox("版本", [r["version"] for r in every], format_func=lambda v: next(f"第 {v} 版 · {r['status']}" for r in every if r["version"] == v))
+    versions = [r["version"] for r in every]
+    target = st.session_state.pop("goto_version", None)
+    if target in versions:
+        st.session_state.approval_version = target
+    v = st.selectbox("版本", versions, key="approval_version", format_func=lambda v: next(f"第 {v} 版 · {r['status']}" for r in every if r["version"] == v))
     r = next(x for x in every if x["version"] == v)
     NAMES[r["status"]](r["status"] + (f" · 批准人 {r['approved_by']} · {r['approved_at'][5:16]}" if r["status"] == store.OK else ""))
     evidence(con, r)
