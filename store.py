@@ -8,6 +8,8 @@ import re
 import sqlite3
 import time
 
+import role_scope
+
 ROOT = pathlib.Path(__file__).parent
 CHANNELS = ["台账", "微信", "录音稿", "对话", "其他"]
 ROLES = ["员工", "客户", "主管", "记录", "登记", "不清楚"]
@@ -195,8 +197,12 @@ def _confirm(con, event_id, items):
 
 
 def confirm(con, event_id, items):
+    if not items:
+        raise ValueError("请至少确认一条动作。如需撤销依据，请在试判与批准中停用原文。")
     with con:
-        return _confirm(con, event_id, items)
+        count = _confirm(con, event_id, items)
+    standards(con)  # 当场记录依据变化，后来改回原状也要重新批准
+    return count
 
 
 def facts(con, event_id):
@@ -263,13 +269,32 @@ def save_standard(con, steps, reason_origin, not_needed, no_promise, unconfirmed
 DRAFT, OK, STOP, AGAIN = "草稿，待试判", "已批准", "已暂停，依据不足", "依据有变，需重新批准"
 
 
-def live(con, steps):
-    """此刻还有效的依据。停用的、改了原文或归并的、结果不再是“做成了”的，都不算。每步按事件去重计数。"""
+def _evidence(con):
+    """按事件读取一次当前依据，同一批版本用同一份材料重算。"""
     off = {r[0] for r in con.execute("SELECT segment_id FROM disabled")}
     segs = {r["id"]: r for r in rows(con)}
     done = outcomes(con)
-    good = lambda e, x, want: (s := segs.get(x["source"])) and s["event_id"] == e and s["use"] == "案例" and x["source"] not in off \
-        and x["quote"] in s["text"] and done.get(e) == want
+    confirmed = {}
+    for f in con.execute("SELECT event_id, source, quote, state, materials FROM facts"):
+        e = f["event_id"]
+        confirmed.setdefault(e, set()).add((f["source"], f["quote"], f["state"], f["materials"]))
+    marks = {e: fingerprint(con, e) for e in confirmed}
+
+    def good(e, x, want):
+        s = segs.get(x["source"])
+        if not s or s["event_id"] != e or s["use"] != "案例" or s["id"] in off:
+            return False
+        if not x["quote"] or x["quote"] not in s["text"] or done.get(e) != want:
+            return False
+        # 旧演示库可能只有原文。一旦主管核对过，就必须与最新确认的动作一致。
+        state = "做了" if want == "做成了" else "明确没做"
+        return e not in confirmed or (s["id"], x["quote"], state, marks[e]) in confirmed[e]
+    return good
+
+
+def live(con, steps, good=None):
+    """只保留当前仍有效的引文，每一步按事件去重。"""
+    good = good or _evidence(con)
     keep = lambda d, want: {e: k for e, xs in d.items() if (k := [x for x in xs if good(e, x, want)])}
     return [{"kind": s["kind"], "support": keep(s["support"], "做成了"), "counter": keep(s["counter"], "没做成")} for s in steps]
 
@@ -281,9 +306,13 @@ def _mark(alive):
 def standards(con):
     """所有版本，新的在前。批准过的版本，依据一变就自动失效；恢复依据也不会自动生效，要重新批准。"""
     out = []
-    for r in con.execute("SELECT * FROM standards ORDER BY version DESC").fetchall():
+    versions = con.execute("SELECT * FROM standards ORDER BY version DESC").fetchall()
+    if not versions:
+        return []
+    good = _evidence(con)
+    for r in versions:
         r = {**dict(r), "steps": json.loads(r["steps"]), "trials": json.loads(r["trials"] or "[]")}
-        r["live"] = live(con, r["steps"])
+        r["live"] = live(con, r["steps"], good)
         enough = all(len(s["support"]) >= 2 for s in r["live"])
         if r["status"] != DRAFT:
             now = STOP if not enough else AGAIN if r["status"] in (STOP, AGAIN) or r["evidence_mark"] != _mark(r["live"]) else OK
@@ -347,6 +376,8 @@ def start_attempt(con, task, weights, code=None, demo=False):
     r = active_standard(con)
     if not r:
         raise ValueError("没有可用的做法，请先总结经验并批准")
+    if not weights or set(weights) != set(role_scope.interview(r)):
+        raise ValueError("换房题考点与当前岗位做法不匹配，请核对版本")
     if sum(weights.values()) != 100 or min(weights.values()) < 0:
         raise ValueError("分值加起来要等于 100")
     with con:
@@ -405,6 +436,8 @@ def start_lesson(con, points, code=None, demo=False):
     r = active_standard(con)
     if not r:
         raise ValueError("没有可用的做法，请先总结经验并批准")
+    if not points or list(points) != role_scope.practice(r):
+        raise ValueError("带教练习与当前岗位做法不匹配，请核对版本")
     with con:
         n = con.execute("SELECT count(*) FROM lessons WHERE demo=0").fetchone()[0] + 1
         return con.execute("INSERT INTO lessons(code, demo, version, points, created_at) VALUES(?,?,?,?,?)",

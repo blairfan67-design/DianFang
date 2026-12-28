@@ -5,17 +5,12 @@ import json
 import streamlit as st
 
 import model
+import role_scope
 import store
 import task
 from home_view import go
 
 COLOR = {"做到了": "#17605B", "做到一半": "#7FB0AB", "没做到": "#C4573A", "没看到": "#B9C2C0", "请你判断": "#E0A93B"}
-
-
-def scope(r):
-    """批准的做法里有哪一步，才用这道题考哪一步；主管补充和本题考察的单独标明。"""
-    kinds = {s["kind"] for s in r["steps"]}
-    return {a: src in kinds or src in ("主管补充", "本题考察") for a, (src, _) in task.ABILITIES.items()}
 
 
 def render(con):
@@ -27,9 +22,13 @@ def render(con):
         st.button("去总结经验", type="primary", on_click=go, args=("learn",))
         history(con, past)
         return
-    use = scope(r)
+    names = role_scope.interview(r)
+    if not names:
+        st.info("当前做法没有覆盖“问清时间”或“找可行方案”，换房题不适用。可以回看以前的面试。")
+        history(con, past)
+        return
     st.caption("一道换房题，约五分钟。把电脑交给候选人，做完再拿回来。")
-    w = weights(use)
+    w = weights(names, r["version"])
     a, b = st.columns([1, 1])
     if a.button("开始面试", type="primary", width="stretch", disabled=not w):
         st.session_state.attempt = store.start_attempt(con, task.TASK, w)
@@ -44,10 +43,9 @@ def render(con):
     history(con, past)
 
 
-def weights(use):
+def weights(names, version):
     """默认每项一样重。改分值要在面试前，开始后就固定。"""
-    names = [a for a in task.ABILITIES if use[a]]
-    saved = st.session_state.get("weights", {})
+    saved = st.session_state.get("weights", {}) if st.session_state.get("weights_version") == version else {}
     base = {a: 100 // len(names) + (n < 100 % len(names)) for n, a in enumerate(names)}
     now = {a: saved.get(a, base[a]) for a in names}
     with st.expander("考哪几项，各占多少分"):
@@ -56,15 +54,15 @@ def weights(use):
             x, y = st.columns([4, 1], vertical_alignment="center")
             x.markdown(f"**{a}**　{what}")
             x.caption({"主管补充": "来自主管补充", "本题考察": "来自这道题，记录里没有依据"}.get(src, f"来自做成的事里的“{src}”"))
-            now[a] = y.number_input(a, 0, 100, now[a], 5, key=f"w_{a}", label_visibility="collapsed")
+            now[a] = y.number_input(a, 0, 100, now[a], 5, key=f"w_{version}_{a}", label_visibility="collapsed")
         for a in task.ABILITIES:
-            if not use[a]:
+            if a not in names:
                 st.caption(f"不考“{a}”：批准的做法里没有这一步")
         st.caption("分值由你定，AI 不参与。默认每项一样重，因为现在还没有数据说明哪项更重要。")
         if sum(now.values()) != 100:
             st.error(f"现在加起来是 {sum(now.values())}，要等于 100")
             return None
-    st.session_state.weights = now
+    st.session_state.update(weights=now, weights_version=version)
     return now
 
 

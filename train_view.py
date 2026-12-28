@@ -5,17 +5,13 @@ import streamlit as st
 
 import lesson
 import model
+import role_scope
 import store
 from hire_view import COLOR
 from home_view import go
 
 DEMO = {1: "好的，马上给您换一个。", 2: "请问您最晚哪天要收到？我再看看哪款来得及。",
         3: "您想改到哪天住进去？我查一下那天有没有房，再看能不能改。", 4: "客户要的时间一变，之前能用的办法可能就来不及了，得重新选。"}
-
-
-def points(r):
-    kinds = {s["kind"] for s in r["steps"]}
-    return [p for p, k in lesson.POINTS.items() if k in kinds]
 
 
 def shown(con, r, kind):
@@ -46,8 +42,8 @@ def render(con):
         st.button("去总结经验", type="primary", on_click=go, args=("learn",))
         history(con, past)
         return
-    ps = points(r)
-    if "先问清时间" not in ps:
+    ps = role_scope.practice(r)
+    if not ps:
         st.write("现在批准的做法里没有“问清时间”这一步，这组练习用不上。")
         history(con, past)
         return
