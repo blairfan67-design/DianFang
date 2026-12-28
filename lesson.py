@@ -90,11 +90,24 @@ def next_step(done, reads):
 
 def summary(v):
     """v: {步: {要点: 判断}}，判断里可有“请你判断”。只说这两道题看到了什么。"""
-    last = v[3]
-    if "请你判断" in last.values():
-        return "第二题要你看一眼"
-    missed = [p for p, x in last.items() if x != "做到了"]
-    if not missed:
-        return "第一题要提示，第二题自己做到了" if 2 in v else "两题都没靠提示，做到了"
-    helped = 2 in v and all(v[2][p] == "做到了" for p in missed)
-    return ("提示后会，没提示又漏了：" if helped else "第二题漏了：") + "、".join(missed)
+    def gaps(n, label):
+        row = v[n]
+        missed = [p for p, x in row.items() if x == "没做到"]
+        unseen = [p for p, x in row.items() if x == "没看到"]
+        parts = []
+        if missed:
+            helped = n == 3 and 2 in v and all(v[2][p] == "做到了" for p in missed)
+            parts.append(("提示后会，没提示又漏了：" if helped else label + "漏了：") + "、".join(missed))
+        if unseen:
+            parts.append(label + "没看到“" + "、".join(unseen) + "”")
+        if "请你判断" in row.values():
+            parts.append(label + "要你看一眼")
+        return "，".join(parts)
+
+    last = gaps(3, "第二题")
+    if last:
+        return last
+    first = gaps(2, "第一题提示后") if 2 in v else gaps(1, "第一题")
+    if first:
+        return first + "，第二题自己做到了"
+    return "第一题要提示，第二题自己做到了" if 2 in v else "两题都没靠提示，做到了"

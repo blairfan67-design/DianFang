@@ -17,6 +17,11 @@ assert L.needs_hint("没问题，给您换。您哪天要？", G("是", "否", "
 ok2, no2 = dict.fromkeys(P, "做到了"), {P[0]: "没看到", P[1]: "没做到"}
 assert L.summary({1: no2, 2: ok2, 3: ok2}) == "第一题要提示，第二题自己做到了" and L.summary({1: no2, 2: ok2, 3: no2}).startswith("提示后会，没提示又漏了")
 assert L.summary({1: ok2, 3: ok2}) == "两题都没靠提示，做到了" and L.summary({1: no2, 2: no2, 3: no2}).startswith("第二题漏了") and "看一眼" in L.summary({1: ok2, 3: {**ok2, P[0]: "请你判断"}})
+partial = {**ok2, P[1]: "没看到"}
+assert L.summary({1: ok2, 3: partial}) == f"第二题没看到“{P[1]}”"
+assert L.summary({1: no2, 2: ok2, 3: no2}) == f"提示后会，没提示又漏了：{P[1]}，第二题没看到“{P[0]}”"
+assert L.summary({1: no2, 2: partial, 3: ok2}) == f"第一题提示后没看到“{P[1]}”，第二题自己做到了"
+assert L.summary({1: {**ok2, P[1]: "请你判断"}, 3: ok2}) == "第一题要你看一眼，第二题自己做到了"
 
 con = S.connect(); S.seed(con)
 def no(f, *a):
@@ -66,8 +71,16 @@ assert "口头问过了" in page() and "系统原判：没看到" in page() and 
 # 首答就问了时间：不提示，直接第二题
 press("← 回带新人"); assert "练过的人" in page(); press("看懂了"); write("您哪天要？我查一下"); assert "搬家改期" in page()
 write("您想改到哪天？我查一下"); write("x"); assert a.subheader[0].value == "两题都没靠提示，做到了"
-press("← 回带新人"); press("先看一个示例"); assert "模拟新人" in page() and a.subheader[0].value == "第一题要提示，第二题自己做到了"
+# 示例提示后写了“看看”，程序认出了核对动作，固定回答只认“查”，保留这处分歧。
+press("← 回带新人"); press("先看一个示例"); assert "模拟新人" in page() and a.subheader[0].value == "第一题提示后要你看一眼，第二题自己做到了"
 press("删除这次记录"); assert [t["code"] for t in S.lessons(con)] == ["新人 2", "新人 1"]
+
+# 首答只问时间，没说要核对。第二题全对，不能倒推首答也做到了。
+press("看懂了"); write("您哪天要？"); assert "搬家改期" in page()
+write("您想改到哪天？我查一下"); write("时间影响选择")
+summary = f"第一题没看到“{P[1]}”，第二题自己做到了"
+assert a.subheader[0].value == summary
+press("← 回带新人"); assert summary in page()
 
 # 模型停掉：按程序规则决定要不要提示，全程能做完，判断交给人
 M.ask = real; M.URL = "http://127.0.0.1:9/"
