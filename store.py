@@ -1,6 +1,7 @@
 """片段的保存与归并。每个片段都带来源；归到哪件事由人决定，程序不自动合并。"""
 import csv
 import hashlib
+import json
 import os
 import pathlib
 import re
@@ -13,6 +14,7 @@ ROLES = ["员工", "客户", "主管", "记录", "登记", "不清楚"]
 USES = ["案例", "练习", "排除"]
 STATES = ["做了", "明确没做", "计划", "指导", "自述"]
 BASES = ["本人在场", "查阅资料", "员工说明", "仅为建议", "不清楚"]
+REASONS = ["推测待核实", "员工本人解释", "主管制定"]
 # D10 七行的归并结果，按方案 S2 人工核定
 D10_EVENTS = {"台账甲": "E01", "对话乙": "E02", "对话丙": "E03"}
 
@@ -43,6 +45,11 @@ def connect():
     con.execute("""CREATE TABLE IF NOT EXISTS supplements(
         id INTEGER PRIMARY KEY, event_id TEXT NOT NULL, question TEXT NOT NULL, text TEXT NOT NULL,
         basis TEXT NOT NULL, withdrawn INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL)""")
+    con.execute("CREATE TABLE IF NOT EXISTS outcomes(event_id TEXT PRIMARY KEY, outcome TEXT NOT NULL, created_at TEXT NOT NULL)")
+    # 每次保存都是新版本，旧版本不改
+    con.execute("""CREATE TABLE IF NOT EXISTS standards(
+        version INTEGER PRIMARY KEY, status TEXT NOT NULL, steps TEXT NOT NULL, reason_origin TEXT NOT NULL,
+        not_needed TEXT, no_promise TEXT, created_at TEXT NOT NULL)""")
     os.chmod(path, 0o600)
     return con
 
@@ -149,7 +156,7 @@ def fingerprint(con, event_id):
     return hashlib.sha256(repr(segments(con, event_id)).encode()).hexdigest()[:16]
 
 
-def confirm(con, event_id, items):
+def _confirm(con, event_id, items):
     """保存主管勾选的动作，替换这件事上一次的确认。有一条不合格就全部不存。"""
     text = {r["id"]: r["text"] for r in rows(con, event_id) if r["use"] == "案例"}
     for f in items:
@@ -160,12 +167,16 @@ def confirm(con, event_id, items):
         if f["state"] not in STATES:
             raise ValueError("状态不在可选范围内")
     mark, now = fingerprint(con, event_id), time.strftime("%F %T")
-    with con:
-        con.execute("DELETE FROM facts WHERE event_id=?", (event_id,))
-        con.executemany("INSERT INTO facts VALUES(?,?,?,?,?,?,?,?,?,?,?)", [
-            (event_id, f"{event_id}-C{n}", f["source"], f["quote"], f["action"].strip(), f["state"], f["found_by"],
-             f.get("model_action"), f.get("model_state"), mark, now) for n, f in enumerate(items, 1)])
+    con.execute("DELETE FROM facts WHERE event_id=?", (event_id,))
+    con.executemany("INSERT INTO facts VALUES(?,?,?,?,?,?,?,?,?,?,?)", [
+        (event_id, f"{event_id}-C{n}", f["source"], f["quote"], f["action"].strip(), f["state"], f["found_by"],
+         f.get("model_action"), f.get("model_state"), mark, now) for n, f in enumerate(items, 1)])
     return len(items)
+
+
+def confirm(con, event_id, items):
+    with con:
+        return _confirm(con, event_id, items)
 
 
 def facts(con, event_id):
@@ -195,3 +206,37 @@ def supplements(con, event_id):
 def withdraw(con, sid):
     with con:
         con.execute("UPDATE supplements SET withdrawn=1 WHERE id=?", (sid,))
+
+
+def outcomes(con):
+    """主管判断过的结果。没判断过的不在里面。"""
+    return dict(con.execute("SELECT event_id, outcome FROM outcomes").fetchall())
+
+
+def set_outcome(con, event_id, outcome):
+    with con:
+        con.execute("INSERT OR REPLACE INTO outcomes VALUES(?,?,?)", (event_id, outcome, time.strftime("%F %T")))
+
+
+def save_standard(con, steps, reason_origin, not_needed, no_promise, unconfirmed):
+    """存一版岗位做法草稿，并确认它引用的动作。每一步至少要有两件做成的事支持。"""
+    if not steps:
+        raise ValueError("至少选一步")
+    for s in steps:
+        if not s["action"].strip():
+            raise ValueError(f"请写下“{s['kind']}”的做法")
+        if len(s["support"]) < 2:
+            raise ValueError(f"“{s['kind']}”只有 {len(s['support'])} 件事支持，至少要 2 件")
+    if reason_origin not in REASONS:
+        raise ValueError("请选择理由来源")
+    with con:
+        for e, facts_ in unconfirmed.items():
+            _confirm(con, e, facts_)
+        v = con.execute("SELECT coalesce(max(version), 0) + 1 FROM standards").fetchone()[0]
+        con.execute("INSERT INTO standards VALUES(?,?,?,?,?,?,?)", (v, "草稿，待试判", json.dumps(steps, ensure_ascii=False), reason_origin,
+                                                                   not_needed.strip() or None, no_promise.strip() or None, time.strftime("%F %T")))
+    return v
+
+
+def standards(con):
+    return [{**dict(r), "steps": json.loads(r["steps"])} for r in con.execute("SELECT * FROM standards ORDER BY version DESC")]

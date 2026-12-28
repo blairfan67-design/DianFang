@@ -10,6 +10,7 @@ import ingest
 import logic
 import model
 import store
+import trace_view
 
 STATE_LABEL = {"做了": "✓ 做了", "明确没做": "✗ 明确没做", "计划": "… 只是计划", "指导": "→ 主管指导", "自述": "“ 自述"}
 
@@ -33,6 +34,12 @@ def mark(text, quotes):
         if q and i >= 0:
             hit[i:i + len(q)] = [True] * len(q)
     return "".join(f"<mark>{html.escape(c)}</mark>" if h else html.escape(c) for c, h in zip(text, hit)).replace("</mark><mark>", "")
+
+
+if st.radio("页面", ["整理记录", "倒推关键一步"], horizontal=True, label_visibility="collapsed", key="view") == "倒推关键一步":
+    trace_view.render(con)
+    con.close()
+    st.stop()
 
 
 def organise(files):
