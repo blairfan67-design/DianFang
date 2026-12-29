@@ -120,4 +120,11 @@ with retail_backup.write(db):
     assert b"do-not-save" not in path.read_bytes()
     assert data.load(path, day, cfg)[0]["收银与库存"]["net"] == 2
     assert data.dates(path) == [day, yesterday]
+    data.tick(path, day, "核对小票｜差 3 元", True)
+    data.tick(path, day, "核对小票｜差 3 元", True)
+    assert data.ticked(path, day) == {"核对小票｜差 3 元"} and not data.ticked(path, yesterday)
+    data.prepare(path, shop)  # 重开后还在
+    assert data.ticked(path, day)
+    data.tick(path, day, "核对小票｜差 3 元", False)
+    assert not data.ticked(path, day) and data.load(path, day, cfg)[0]["收银与库存"]["net"] == 2
 print("四类经营数据通过上传、重启、历史日期、门店隔离、批次复核、成对更新及坏文件保护测试")

@@ -33,6 +33,8 @@ def prepare(path, shop):
             day TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('客流','收银与库存','月度台账')),
             content BLOB NOT NULL, stock BLOB, fingerprint TEXT NOT NULL, saved_at TEXT NOT NULL,
             PRIMARY KEY(day, kind), CHECK((kind='收银与库存') = (stock IS NOT NULL)))""")
+        db.execute("""CREATE TABLE IF NOT EXISTS todo_done (day TEXT NOT NULL, item TEXT NOT NULL,
+            changed TEXT NOT NULL DEFAULT (datetime('now','localtime')), PRIMARY KEY(day, item))""")
         return row[1]
 
 
@@ -93,6 +95,20 @@ def clear(path, day):
     """清掉这一天导入的经营数据，标准、复核和录音不动。清之前的内容在自动备份里。"""
     with closing(sqlite3.connect(path)) as db, backup.write(db):
         db.execute("DELETE FROM business_imports WHERE day=?", (day.isoformat(),))
+        db.execute("DELETE FROM todo_done WHERE day=?", (day.isoformat(),))
+
+
+def ticked(path, day):
+    """这一天店长打过勾的待办。"""
+    with closing(sqlite3.connect(path)) as db:
+        return {row[0] for row in db.execute("SELECT item FROM todo_done WHERE day=?", (day.isoformat(),))}
+
+
+def tick(path, day, item, done):
+    """打勾只收起待办，不改小票、库存和核对记录。"""
+    with closing(sqlite3.connect(path)) as db, backup.write(db):
+        db.execute("INSERT OR IGNORE INTO todo_done(day,item) VALUES(?,?)" if done
+                   else "DELETE FROM todo_done WHERE day=? AND item=?", (day.isoformat(), item))
 
 
 def load(path, day, cfg):

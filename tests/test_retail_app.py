@@ -60,6 +60,13 @@ assert not app.dataframe
 button("nav_overview")
 button("see_demo")
 assert len(app.dataframe[0].value) == 9 and sum(app.dataframe[0].value["销售单数"]) == pos.analyze(day, shop=cfg)["sales"]
+todos = lambda state="": [c for c in app.checkbox if str(c.key).startswith(f"todo_{state}")]
+todos()[0].check().run()  # 打勾收起，取消勾选放回来
+check()
+assert len(todos("on")) == 1
+todos("on")[0].uncheck().run()
+check()
+assert not todos("on") and todos()
 button("home_shifts")
 app.multiselect(key="s_off").select("M01").run()
 check()

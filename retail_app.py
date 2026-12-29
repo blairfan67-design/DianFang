@@ -64,15 +64,39 @@ def plot(plan):
             + '</div><div class="shopnote">' + msg + '</div>')
 
 
-def alert_list(items):
-    content = ""
-    for title, text, warn in items:
-        content += (f'<div class="shopitem"><i class="shopdot{"" if warn else " good"}"></i><div>'
-                    f'<b>{escape(title)}</b><small>{escape(text)}</small></div></div>')
-    st.html(content)
+def tick(db, day, item, key):
+    if ss.preview_demo:  # 看模拟数据时打的勾不写进本店记录
+        (ss.demo_done.add if ss[key] else ss.demo_done.discard)(item)
+    else:
+        data.tick(db, day, item, ss[key])
 
 
-def home(plan, cash, release, logs):
+def todo_list(db, day, items):
+    """打勾就收起。按标题加内容记，数字变了算新的一件，会重新出现。"""
+    ss.setdefault("demo_done", set())
+    done = ss.demo_done if ss.preview_demo else data.ticked(db, day)
+    rows = [(f"{title}｜{text}", title, text, warn) for title, text, warn in items]
+
+    def row(item, title, text, warn, on):
+        key = f"todo_{'on' if on else 'warn' if warn else 'off'}_{sha256(f'{db}{day}{item}'.encode()).hexdigest()[:10]}"
+        with st.container(key=f"row_{key}", gap=None):
+            st.checkbox(title, value=on, key=key, on_change=tick, args=(db, day, item, key))
+            st.html(f'<div class="shoptodo">{escape(text)}</div>')
+
+    left = [r for r in rows if r[0] not in done]
+    for r in left[:5]:
+        row(*r, False)
+    if len(left) > 5:
+        st.caption(f"还有 {len(left) - 5} 件，打勾后接着出现。")
+    if not left:
+        st.write("待办都打勾了。")
+    if finished := [r for r in rows if r[0] in done]:
+        with st.expander(f"已打勾 {len(finished)} 件"):
+            for r in finished:
+                row(*r, True)
+
+
+def home(db, day, plan, cash, release, logs):
     states = {r["item"]:r["state"] for r in logs}
     pending = [a for i,a in enumerate(cash["alerts"] if cash else []) if states.get(i) != "已核对"]
     issues = len(pending)
@@ -104,8 +128,7 @@ def home(plan, cash, release, logs):
     with right, st.container(key="shop_card_todo"):
         st.subheader("店长待办", anchor=False)
         notes = [("收银时段缺人" if plan["cashier_gap"] else "确认排班建议", plan["suggestions"][0], plan["gap"] or plan["cashier_gap"])]
-        if tickets:
-            item = tickets[0]
+        for item in tickets:
             notes.append((f"核对小票 {item['对象']}", item["情况"] + "，请查支付流水。", True))
         if mismatch or low:
             notes.append(("复盘库存", f"还有 {mismatch} 种商品待复盘，{low} 种待确认补货。", True))
@@ -113,7 +136,7 @@ def home(plan, cash, release, logs):
             notes.append(("收银与库存", "本批已无待核对事项，原始差异仍可回看。", False))
         notes.append(("复盘收银服务", f"第 {release['version']} 版可用于练习，实际表现另行观察。" if release
                       else "待核对高峰分流和异常支付的处理记录。", False))
-        alert_list(notes)
+        todo_list(db, day, notes)
         jump("核对原单与商品", "cash", "home_cash")
     with st.container(key="shop_card_people"):
         a, b, c = st.columns([3, 1, 1], vertical_alignment="center")
@@ -687,7 +710,7 @@ def workbench(db, shop):
             with st.expander("拖入新一天的文件", icon=":material/upload_file:"):
                 drop_zone(db, day, False)
         if plan or cash:
-            home(plan,cash,release,logs)
+            home(db,day,plan,cash,release,logs)
         elif inputs:
             st.info("台账已导入，点“月度考核”查看。客流、小票和库存还没有拖进来。")
         if plan and cash:

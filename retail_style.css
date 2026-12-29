@@ -46,12 +46,12 @@
 .shopaxis>span{text-align:center;flex:1}
 .shopnote{background:#ffffff7a;color:#286052;padding:.7rem .85rem;margin-top:1rem;border-radius:10px;line-height:1.55;font-size:14px}
 .shopnote.warn{color:#8a481d;background:#fff2e5}
-.shopitem{display:flex;gap:.7rem;align-items:start;margin-top:.55rem;padding:0 0 .8rem;border-bottom:1px solid #1b4a401c}
-.shopitem:last-child{border-bottom:0;padding-bottom:0}
-.shopitem b{font-size:15px;display:block;font-weight:600;margin-bottom:.25rem}
-.shopitem small{color:#435650;display:block;font-size:13px;line-height:1.45}
-.shopdot{width:9px;min-width:9px;height:9px;border-radius:50%;margin-top:7px;background:#e89253}
-.shopdot.good{background:#40977f}
+[class*="st-key-row_todo_"]{padding:.15rem 0 .7rem;border-bottom:1px solid #1b4a401c}
+[class*="st-key-row_todo_"] label p{font-size:15px;font-weight:600}
+[class*="st-key-row_todo_warn"] label p::after{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;margin-left:.5rem;vertical-align:middle;background:#e89253}
+[class*="st-key-row_todo_"] label>div:first-of-type{border-color:#40977f!important}
+[class*="st-key-row_todo_on"] label p{text-decoration:line-through;color:#435650}
+.shoptodo{color:#435650;font-size:13px;line-height:1.45;padding-left:1.6rem}
 .shopgrid{overflow:auto}
 .shopgrid table{width:100%;min-width:610px;table-layout:fixed;font-size:13px;font-variant-numeric:tabular-nums;border-collapse:separate;border-spacing:4px}
 .shopgrid td,.shopgrid th{text-align:center!important;border:0!important;padding:7px 3px!important;font-weight:500;border-radius:6px;background:#ffffff73}
