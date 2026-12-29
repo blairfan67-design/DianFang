@@ -6,8 +6,14 @@ if [[ ! -x .venv/bin/python ]]; then
   exit 1
 fi
 url=http://127.0.0.1:8503
+show() {  # Safari 18.4 以前的版本打开是空白页，所以先找 Chrome 和 Edge
+  open -a "Google Chrome" "$url" 2>/dev/null || open -a "Microsoft Edge" "$url" 2>/dev/null || {
+    open "$url"
+    echo "如果页面是空白的，请安装 Chrome，或把 Safari 更新到 18.4 以上。"
+  }
+}
 if curl --noproxy '*' -fs -m 1 "$url/_stcore/health" >/dev/null; then
-  open "$url"
+  show
   exit
 fi
 if ! curl --noproxy '*' -fs -m 2 http://127.0.0.1:11434/api/version >/dev/null; then
@@ -22,7 +28,7 @@ echo "店有方 · 店长工作台  $url"
 echo "请保留这个窗口，按 Control+C 结束页面服务。"
 (for i in {1..20}; do
   if curl --noproxy '*' -fs -m 1 "$url/_stcore/health" >/dev/null; then
-    open "$url"
+    show
     exit
   fi
   sleep 1

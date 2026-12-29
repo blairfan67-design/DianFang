@@ -35,7 +35,7 @@ def click(key):
 def upload(group, *files):
     app.radio(key="file_kind").set_value(group).run()
     for i, value in enumerate(files):
-        app.file_uploader[i].set_value([(f"{i}.csv", value, "text/csv")])
+        [u for u in app.file_uploader if str(u.key).startswith("input_")][i].set_value([(f"{i}.csv", value, "text/csv")])
     check(app.run())
     click("apply_source")
 

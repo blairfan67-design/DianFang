@@ -64,3 +64,21 @@
 [data-testid=stMain] [data-testid=stCaptionContainer] p{color:#435650}
 @supports not ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))){[class*="st-key-shop_card_"],.shopmetric{background:#ffffffe0}}
 @media(prefers-reduced-transparency:reduce){[class*="st-key-shop_card_"],.shopmetric:not(:first-child){background:#fff;-webkit-backdrop-filter:none;backdrop-filter:none}}
+/* 右上角问千问 */
+.st-key-ask_pop button{min-height:44px}
+[data-testid=stPopoverBody]:has(.st-key-ask_box){width:min(430px,calc(100vw - 2rem));max-height:min(640px,78vh);overflow-y:auto}
+[data-testid=stPopoverBody] [data-testid=stText]{white-space:pre-wrap;overflow-wrap:anywhere;font-family:inherit}
+/* 拖拽区 */
+.st-key-shop_card_drop [data-testid=stFileUploaderDropzone]{min-height:170px;border:2px dashed #6fa899!important;border-radius:18px;justify-content:center}
+.st-key-shop_card_drop [data-testid=stFileUploaderDropzone]{flex-direction:column;align-items:center;gap:.5rem;text-align:center}
+.st-key-shop_card_drop [data-testid=stFileUploaderDropzone]::before{content:"把文件拖到这里";font-size:19px;font-weight:620;color:#174f46}
+.st-key-shop_card_drop [data-testid=stFileUploaderDropzoneInstructions]{display:none}
+.st-key-shop_card_drop [data-testid=stFileUploaderDropzone] button p{font-size:0}
+.st-key-shop_card_drop [data-testid=stFileUploaderDropzone] button p::after{content:"或者点这里选文件";font-size:14px}
+[data-testid=stMain] button[kind=primary]:disabled{opacity:.42}
+
+/* 每个人今天的安排 */
+.shopgrid small{display:block;font-size:11px;font-weight:450;opacity:.85;line-height:1.3}
+.shopgrid td.job{background:#fbe3b5;color:#6d4306;font-weight:600}
+.shopgrid td.spare{background:#ffffff73;color:#286052;box-shadow:inset 0 0 0 1px #8fc4b4}
+.shopgrid td.rest{color:#5d6e68}

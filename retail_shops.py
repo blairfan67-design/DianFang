@@ -7,12 +7,12 @@ import retail_backup as backup
 
 
 def person(start, end, hours, cashier, begin):
-    """begin 是原来固定几点上班。六小时班中间休息一小时。"""
-    span = 7 if hours == 6 else 4
-    if hours not in (4, 6) or not start <= begin <= end - span:
-        raise ValueError("工时填 4 或 6，固定上班时间要落在可上班的时段内（6 小时班另算 1 小时休息）。")
+    """begin 是原来固定几点上班。六小时和八小时班中间休息一小时。"""
+    span = hours + int(hours > 4)
+    if hours not in (4, 6, 8) or not start <= begin <= end - span:
+        raise ValueError("工时填 4、6 或 8，固定上班时间要落在可上班的时段内（6 和 8 小时班另算 1 小时休息）。")
     return dict(start=start, end=end, hours=hours, cashier=bool(cashier), begin=begin,
-                fixed=tuple(begin + n for n in range(span) if not (hours == 6 and n == 3)))
+                fixed=tuple(begin + n for n in range(span) if not (hours > 4 and n == hours // 2)))
 
 
 def team(*rows):
@@ -22,16 +22,16 @@ def team(*rows):
 # flow 从开门那一小时开始，每小时一个数
 SHOPS = {
     "巫造非遗体验中心": dict(open=10, close=19, capacity=8, flow=(8, 14, 22, 12, 28, 34, 30, 16, 8),
-                     staff=team((10, 18, 6, True, 10), (10, 18, 6, False, 10), (11, 19, 6, True, 12), (11, 19, 6, False, 11), (12, 19, 4, False, 12)),
+                     staff=team((10, 19, 8, True, 10), (10, 19, 8, False, 10), (11, 19, 6, True, 12), (11, 19, 6, False, 11), (12, 19, 4, False, 12)),
                      goods=(("扎染围巾", 88), ("甲马木刻画", 58), ("扎染材料包", 36), ("瓦猫摆件", 128))),
     "明日之门AI未来馆": dict(open=10, close=20, capacity=15, flow=(24, 36, 30, 22, 52, 66, 60, 44, 24, 12),
-                      staff=team((10, 18, 6, True, 10), (10, 18, 6, False, 10), (12, 20, 6, True, 13), (12, 20, 6, False, 12), (12, 20, 4, False, 12), (12, 20, 4, True, 16)),
+                      staff=team((10, 20, 8, True, 10), (10, 20, 8, False, 11), (12, 20, 6, True, 13), (12, 20, 6, False, 12), (12, 20, 4, False, 12), (12, 20, 4, True, 16)),
                       goods=(("编程积木套装", 199), ("机器人钥匙扣", 25), ("体验场次票", 60), ("纪念卡片", 12))),
     "飞虎博物馆和文创店": dict(open=9, close=17, capacity=20, flow=(16, 72, 44, 26, 30, 78, 62, 24),
                      staff=team((9, 17, 6, True, 9), (9, 17, 6, False, 9), (9, 17, 6, True, 10), (9, 17, 4, False, 9), (9, 17, 4, False, 13)),
                      goods=(("飞虎帆布包", 68), ("鲨鱼嘴徽章", 18), ("战机模型", 158), ("纪念章册", 30))),
     "咖啡研究院": dict(open=8, close=20, capacity=18, flow=(38, 52, 40, 34, 56, 64, 48, 42, 36, 28, 20, 14),
-                  staff=team((8, 15, 6, True, 8), (8, 15, 4, False, 8), (10, 17, 6, False, 10), (12, 20, 6, True, 13), (11, 20, 4, False, 11), (12, 20, 4, False, 16)),
+                  staff=team((8, 17, 8, True, 8), (8, 15, 4, False, 8), (10, 17, 6, False, 10), (11, 20, 8, True, 11), (11, 20, 4, False, 11), (12, 20, 4, False, 16)),
                   goods=(("保山水洗豆", 78), ("挂耳咖啡", 58), ("美式", 18), ("手冲咖啡", 38))),
 }
 

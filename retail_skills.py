@@ -220,6 +220,18 @@ def current(db_path):
         return {"version": row[0], **json.loads(row[1])} if row else None
 
 
+def kept(db_path):
+    """每一类最近一次发布的做法 [(版本, 日期, 店长, 是否模拟, 内容)]。新版本没再提到的类别，仍用原来那一版。"""
+    with closing(_db(db_path)) as con:
+        rows = con.execute("SELECT version, content FROM skill_versions ORDER BY version DESC").fetchall()
+    out = {}
+    for version, text in rows:
+        r = json.loads(text)
+        for i in r["items"]:
+            out.setdefault(i["kind"], (version, r["day"], r["manager"], r["sample"], i))
+    return list(out.values())
+
+
 def publish(db_path, day, manager, text, other, items, origin, sample=False):
     if not manager.strip() or not items:
         raise ValueError("请填写店长代号并至少确认一条做法。")

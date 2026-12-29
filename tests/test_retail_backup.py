@@ -155,29 +155,15 @@ with TemporaryDirectory() as root:
     rev()
     data.save(path, day, cfg, "客流", [flow(81)])
     app = open_app()
-    app.button(key="backup_now").click().run()
-    assert not app.exception and app.success
-    chosen = backup.history(path)[0]
-    assert chosen.kind == "manual"
+    assert not app.exception and not any(str(b.key).startswith(("backup_", "restore_")) for b in app.button)  # 平时不显示备份
     data.save(path, day, cfg, "客流", [flow(13)])
     app.run()
     assert app.session_state["imports"]["客流"][0] == 13
-    choose(chosen)
-    restore_selected()
-    assert app.session_state["imports"]["客流"][0] == 81
-    choose(next(i for i in backup.history(path) if i.kind == "before"))
-    restore_selected()
-    assert app.session_state["imports"]["客流"][0] == 13
-    chosen.file.write_bytes(b"broken")
-    choose(chosen)
-    assert app.error and not any(str(b.key).startswith("restore_") for b in app.button)
-    assert total() == 13 * len(shops.hours(cfg))
     # 主库损坏时，恢复入口应能独立工作，还要保留原文件。主库丢失时不创建空库。
     valid = backup.ensure(path, shop)
     reject(backup.recover, path, shop, valid)
     path.write_bytes(b"not a valid database")
     app = open_app()
-    assert not any(b.key == "backup_now" for b in app.button)
     assert not app.exception and any("缺失或损坏" in x.value for x in app.error)
     choose(valid)
     restore_selected()
@@ -189,12 +175,4 @@ with TemporaryDirectory() as root:
     choose(valid)
     restore_selected()
     assert total() == 13 * len(shops.hours(cfg))
-    # 非首页默认店恢复后仍留在本店，不混入其他店的记录。
-    next(w for w in (*app.selectbox, *app.segmented_control) if w.key == "shop_pick").set_value(other).run()
-    app.button(key="backup_now").click().run()
-    other_copy = backup.history(month.location(other))[0]
-    choose(other_copy)
-    restore_selected()
-    assert app.session_state["shop_pick"] == other and not app.session_state["imports"]
-    assert total() == 13 * len(shops.hours(cfg))
-print("备份恢复通过，含 WAL、自动与手动、异盘失败重试、保留策略、损坏与跨店拒绝、恢复前保护和界面撤回")
+print("备份恢复通过，含 WAL、自动与手动、异盘失败重试、保留策略、损坏与跨店拒绝、恢复前保护和损坏时的恢复页")

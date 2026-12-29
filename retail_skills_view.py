@@ -103,7 +103,6 @@ def build(day, db_path, shop):
             ss.skill_draft = (skills.preset(), "预设模拟示例", [])
             ss.skill_round += 1
     drafts, origin, notes = ss.skill_draft
-    st.caption(f"草稿来源　{origin} · 对照仅供比较，不能用一天的数据给员工定级。")
     for note in notes:
         st.warning(note)
     if not drafts:
@@ -127,9 +126,7 @@ def build(day, db_path, shop):
             st.markdown("**好在哪里**")
             blank = "原话里没有，请店长补充"
             cue = st.text_input("看到什么情况", base.get("cue", ""), key=args+"_cue", placeholder=blank)
-            reason = st.text_input("为什么这样选 · 由店长写", base.get("reason", ""), key=args+"_reason", placeholder="例：顾客怕酸，所以先排除酸的")
-            if base.get("why"):
-                st.caption(f"可以参考员工说的“{base['why']}”，AI 挑的，不一定准。")
+            reason = st.text_input("为什么这样选 · 由店长写", base.get("reason", ""), key=args+"_reason")
             action = st.text_input("怎么做", base.get("action", ""), key=args+"_action")
             proof = st.text_input("怎么确认有效", base.get("proof", ""), key=args+"_proof", placeholder=blank)
             st.markdown("**拿来考人的题**")

@@ -89,6 +89,12 @@ def save(path, day, cfg, kind, values):
         return result.rowcount == 1
 
 
+def clear(path, day):
+    """清掉这一天导入的经营数据，标准、复核和录音不动。清之前的内容在自动备份里。"""
+    with closing(sqlite3.connect(path)) as db, backup.write(db):
+        db.execute("DELETE FROM business_imports WHERE day=?", (day.isoformat(),))
+
+
 def load(path, day, cfg):
     """按原始口径重建金额、交班批次和月报标识。设置变动后不删除不兼容的历史批次。"""
     inputs, saved, errors = {}, {}, {}

@@ -43,7 +43,7 @@ def field(label, value):
 
 def upload(files):
     for i,f in enumerate(files):
-        app.file_uploader[i].set_value([(f"脱敏{i}.csv", f, "text/csv")])
+        [u for u in app.file_uploader if str(u.key).startswith("input_")][i].set_value([(f"脱敏{i}.csv", f, "text/csv")])
     app.run()
     check()
     assert not app.button(key="apply_source").disabled
@@ -53,6 +53,12 @@ def upload(files):
 app = AppTest.from_file(str(ROOT/"retail_app.py"), default_timeout=30).run()
 check()
 assert not skills.current(path)
+shown = lambda: any(str(b.key) in ("home_shifts", "home_cash") for b in app.button) or any("销售单数" in d.value for d in app.dataframe)
+assert not shown() and app.session_state["imports"] == {}  # 没拖文件前不显示任何经营数字
+button("nav_cash")
+assert not app.dataframe
+button("nav_overview")
+button("see_demo")
 assert len(app.dataframe[0].value) == 9 and sum(app.dataframe[0].value["销售单数"]) == pos.analyze(day, shop=cfg)["sales"]
 button("home_shifts")
 app.multiselect(key="s_off").select("M01").run()
@@ -91,7 +97,7 @@ assert app.dataframe[0].value.iloc[0]["交班状态"] == "已核对"
 assert pos.handovers(path,pos.analyze(day,receipts,stocks,cfg))[0]["manager"] == "店长A"
 assert not pos.handovers(path,pos.analyze(day, shop=cfg))
 assert app.session_state["imports"]["收银与库存"]["gap"] == -2
-app.selectbox[0].select(1).run()
+next(x for x in app.selectbox if str(x.key).startswith("issue_")).select(1).run()
 check()
 assert set(app.dataframe[1].value["SKU"]) == {"P02"}
 button("clear_imports")
@@ -140,7 +146,7 @@ check()
 assert not app.session_state["imports"] and app.session_state["business_day"] == day.replace(day=27)
 # 四家店分开：换店后看不到上一家的标准；改时间和员工只影响这家；人不够时提示支援
 def go(shop):
-    app.segmented_control(key="shop_pick").set_value(shop).run()
+    app.selectbox(key="shop_pick").set_value(shop).run()
     check()
 for other in list(shops.SHOPS)[1:]:
     go(other)

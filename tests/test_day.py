@@ -147,7 +147,7 @@ with patch.object(A, "CHUNK", 60), patch.object(A, "Ear", Ear), patch.object(mod
 # 页面：选一段 → 送去提炼标准 → 发布 → 能出题
 from streamlit.testing.v1 import AppTest
 app = AppTest.from_file(str(ROOT / "retail_app.py"), default_timeout=60).run()
-app.segmented_control(key="shop_pick").set_value("咖啡研究院").run()
+app.selectbox(key="shop_pick").set_value("咖啡研究院").run()
 app.button(key="nav_day").click().run()
 assert not app.exception, app.exception
 assert app.button(key="day_send").disabled
@@ -173,11 +173,11 @@ assert any("商品有问题" in t.value for t in app.text)
 # 三家店的模拟一天都能直接打开
 for shop in A.SHOPS:
     app = AppTest.from_file(str(ROOT / "retail_app.py"), default_timeout=60).run()
-    app.segmented_control(key="shop_pick").set_value(shop).run()
+    app.selectbox(key="shop_pick").set_value(shop).run()
     app.button(key="nav_day").click().run()
     app.selectbox(key="day_pick").set_value(0).run()
     app.button(key="day_demo").click().run()
-    assert not app.exception and any("模拟录音" in c.value for c in app.caption), shop
+    assert not app.exception and "模拟录音" in app.selectbox(key="day_pick").format_func(app.selectbox(key="day_pick").value), shop
     assert sum(str(c.key).startswith("day_use_") for c in app.checkbox) >= 6
 # 号码不留；冲着 AI 说的话不算做法；当场补救不算漏做
 assert "一三八" not in A.hide("电话是一三八七一二三四五六七") and A.hide("一共六十五块，订单号 S1505") == "一共六十五块，订单号 S1505"

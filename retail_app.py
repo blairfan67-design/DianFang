@@ -8,14 +8,17 @@ from pathlib import Path
 import streamlit as st
 
 import day_view
+import retail_ask as ask
 import retail_backup as backup
 import retail_data as data
+import retail_intake as intake
 import retail_month as month
 import retail_pos as pos
 import retail_roster as roster
 import retail_shops as shops
 import retail_skills as skills
 import retail_skills_view as teaching
+import retail_tasks as tasks
 
 SECTIONS = {"overview": ("门店总览", "space_dashboard"), "schedule": ("潮汐排班", "calendar_month"),
             "day": ("全天录音", "mic"), "talent": ("招聘与培养", "school"), "month": ("月度考核", "fact_check"),
@@ -70,13 +73,26 @@ def alert_list(items):
 
 
 def home(plan, cash, release, logs):
-    total = sum(r["flow"] for r in plan["rows"])
     states = {r["item"]:r["state"] for r in logs}
-    pending = [a for i,a in enumerate(cash["alerts"]) if states.get(i) != "已核对"]
+    pending = [a for i,a in enumerate(cash["alerts"] if cash else []) if states.get(i) != "已核对"]
     issues = len(pending)
     tickets = [a for a in pending if a["类型"] == "小票应实差"]
     mismatch = sum(a["类型"] == "盘点差异" for a in pending)
     low = issues - mismatch - len(tickets)
+    if not plan or not cash:  # 只拖了一部分文件，没有的就写待导入，不拿模拟数字顶替
+        wait = lambda label, what: (label, "—", f"等你拖入{what}")
+        metrics([("预计进店客流", f"{sum(r['flow'] for r in plan['rows']):,}", "人次") if plan else wait("预计进店客流", "分时客流"),
+                 ("排班缺口 · 人时", f"{plan['fixed_gap']} → {plan['gap']}", "固定班 → 潮汐班", plan["gap"]) if plan else wait("排班缺口 · 人时", "分时客流"),
+                 ("当日净实收 · 元", f"{cash['net']:,.2f}", f"{cash['sales']} 笔销售") if cash else wait("当日净实收 · 元", "小票和库存"),
+                 ("待核对提醒", len(cash["alerts"]), "小票、盘点和补货", len(cash["alerts"])) if cash else wait("待核对提醒", "小票和库存")])
+        if plan:
+            with st.container(key="shop_card_chart"):
+                plot(plan)
+                jump("查看班表与调整建议", "schedule", "home_shifts")
+        if cash:
+            jump("核对原单与商品", "cash", "home_cash")
+        return
+    total = sum(r["flow"] for r in plan["rows"])
     metrics([("预计进店客流", f"{total:,}", f"人次  ·  {ss.cfg['open']:02d}:00 – {ss.cfg['close']}:00"),
              ("排班缺口 · 人时", f"{plan['fixed_gap']} → {plan['gap']}", f"固定班 → 潮汐班  ·  共 {plan['hours']} 人时", plan["gap"]),
              ("当日净实收 · 元", f"{cash['net']:,.2f}", f"{cash['sales']} 笔销售  ·  {cash['returns']} 笔退货"),
@@ -84,7 +100,7 @@ def home(plan, cash, release, logs):
     left, right = st.columns([1.55, 1], gap="medium")
     with left, st.container(key="shop_card_chart"):
         plot(plan)
-        jump("查看班表与调整建议", "schedule", "home_shifts")
+        jump("看每个人今天做什么", "schedule", "home_shifts")
     with right, st.container(key="shop_card_todo"):
         st.subheader("店长待办", anchor=False)
         notes = [("收银时段缺人" if plan["cashier_gap"] else "确认排班建议", plan["suggestions"][0], plan["gap"] or plan["cashier_gap"])]
@@ -135,7 +151,63 @@ def grid(plan, fixed):
     st.html(table + "</tr></table></div>")
 
 
-def schedule(day, plan):
+def day_jobs(db, day, history):
+    """补货和复盘看前一天闭店的盘点，当天晚上的盘点那时还没有。"""
+    if ss.preview_demo:
+        return "模拟盘点", pos.analyze(day, shop=ss.cfg)["stock"]
+    for d in history:
+        if d < day and (cash := data.load(db, d, ss.cfg)[0].get("收银与库存")):
+            return f"{d:%m 月 %d 日}闭店盘点", cash["stock"]
+    return None, ()
+
+
+def today(db, day, plan, history):
+    """每个人一行，每小时做什么。"""
+    source, stock = day_jobs(db, day, history)
+    with st.container(key="shop_card_today"):
+        st.subheader("每个人今天的安排", anchor=False)
+        wrote = ss.setdefault("jobs", {})
+        extra = wrote[day] = st.text_input("今天还有别的事要做吗", wrote.get(day, ""), key=f"s_jobs_{day}", max_chars=120, placeholder="例：布置周末活动、贴新价签。每件事占一个人一小时")
+        got = tasks.arrange(plan, tasks.chores(stock, [r[4]["kind"] for r in skills.kept(db)], extra))
+        said = f"店里一共上 {got['hours']} 人时，接待需要 {got['need']} 人时。"
+        if got["free"]:
+            said += f"客人少的时候能空出 {got['free']} 人时，排进了 {len(got['done'])} 件事" + (f"，还有 {got['free'] - len(got['done'])} 人时机动。" if got["free"] > len(got["done"]) else "。")
+        else:
+            said += "今天没有空出来的时间。"
+        if plan["gap"]:
+            said += f"客人多的时候还缺 {plan['gap']} 人时，要另外找人支援。"
+        st.write(said)
+        first, last = plan["rows"][0]["hour"], plan["rows"][-1]["hour"]
+        tone = {tasks.TILL: "till", tasks.SERVE: "work", tasks.SPARE: "spare"}
+        table = '<div class="shopgrid shoptoday"><table><tr><th>员工</th>' + "".join(f"<th>{r['hour']:02d} 时</th>" for r in plan["rows"]) + "</tr>"
+        table += "<tr><th>预计客流</th>" + "".join(f"<td>{r['flow']}</td>" for r in plan["rows"]) + "</tr>"
+        for p in got["people"]:
+            table += f"<tr><th>{escape(p['who'])}<small>{p['hours']} 小时</small></th>"
+            for r in plan["rows"]:
+                h = r["hour"]
+                what = got["cells"][p["who"]].get(h)
+                more = "<small>开门准备</small>" if what and h == first else "<small>收尾交班</small>" if what and h == last else ""
+                table += (f'<td class="{tone.get(what, "job")}">{escape(what)}{more}</td>' if what else
+                          '<td class="rest">休息</td>' if h in p["rest"] else "<td>—</td>")
+            table += "</tr>"
+        st.html(table + "</table></div>")
+        for hour, who, (kind, what, why) in got["done"]:
+            st.text(f"{hour:02d}:00　{who}　{kind} · {what}（{why}）")
+        for kind, what, _ in got["left"]:
+            if kind == "店长安排":  # 店长自己写的，没有空档也要看得到
+                st.text(f"随时安排　{what}")
+        if not source:
+            st.caption("没有前一天的库存盘点，所以没有安排补货和复盘。")
+        elif got["done"]:
+            st.caption(f"补货和复盘来自{source}。练习来自店长已发布的标准。")
+        rows = [[day, p["who"], f"{h:02d}:00", got["cells"][p["who"]].get(h, "休息"),
+                 "、".join(j[1] for hh, w, j in got["done"] if (hh, w) == (h, p["who"]))]
+                for p in got["people"] for h in range(p["start"], p["end"])]
+        st.download_button("导出今天的安排", month.encode(["日期", "员工", "时段", "做什么", "具体内容"], rows), f"今天的安排_{day}.csv", "text/csv")
+        jump("去练习", "talent", "today_practice", "举一反三")
+
+
+def schedule(day, plan, db, history):
     with st.container(key="shop_card_controls"):
         a, b, c = st.columns([1, 1, 1.5])
         cap = a.number_input("人均每小时接待量", 1, 500, ss.capacity, key="s_cap")
@@ -149,6 +221,7 @@ def schedule(day, plan):
              ("固定班缺口", f"{plan['fixed_gap']} 人时", "各时段缺人数量之和"),
              ("潮汐班缺口", f"{plan['gap']} 人时", "未被当前班次覆盖的需求", plan["gap"]),
              ("收银空档", f"{plan['cashier_gap']} 小时", "单独提示，不与缺岗相加", plan["cashier_gap"])])
+    today(db, day, plan, history)
     with st.container(key="shop_card_roster"):
         a, b = st.columns([3, 2])
         a.subheader("逐时班表", anchor=False)
@@ -164,7 +237,7 @@ def schedule(day, plan):
         st.download_button("导出潮汐班建议表", month.encode(["日期","小时","客流","所需人数","在岗","主收银","缺口"], rows),
                            f"潮汐班建议_{day}.csv", "text/csv")
     with st.expander("查看可用时段与排班约束"):
-        st.write("每人当班工时固定。六小时班中间休息一小时，四小时短班连续上岗。优先保障收银，再减少缺岗。方案供店长确认。")
+        st.write("每人当班工时固定。六小时和八小时班中间休息一小时，四小时短班连续上岗。优先保障收银，再减少缺岗。方案供店长确认。")
         st.dataframe([{"员工": k, "可用时段": f"{r['start']:02d}–{r['end']:02d}", "工时": r["hours"],
                        "可收银": "是" if r["cashier"] else "否"} for k,r in ss.cfg["staff"].items()], hide_index=True, width="stretch")
 
@@ -314,7 +387,7 @@ def shop_settings(db):
     rows = st.data_editor([{"员工": k, "最早几点": v["start"], "最晚几点": v["end"], "工时": v["hours"], "可收银": v["cashier"], "固定几点上班": v["begin"]} for k, v in cfg["staff"].items()],
                           num_rows="dynamic", hide_index=True, width="stretch", key=f"set_staff_{ss.set_n}",
                           column_config={"员工": st.column_config.TextColumn("员工", required=True, max_chars=16), "最早几点": num("最早几点"), "最晚几点": num("最晚几点"),
-                                         "工时": st.column_config.SelectboxColumn("工时", options=[4, 6], required=True), "可收银": st.column_config.CheckboxColumn("可收银", default=False), "固定几点上班": num("固定几点上班")})
+                                         "工时": st.column_config.SelectboxColumn("工时", options=[4, 6, 8], required=True), "可收银": st.column_config.CheckboxColumn("可收银", default=False), "固定几点上班": num("固定几点上班")})
     x, y = st.columns(2)
     done = None
     if x.button("保存这家店的设置", key="set_save", type="primary"):
@@ -332,6 +405,12 @@ def shop_settings(db):
         st.rerun()
 
 
+def pick_day():
+    if ss.day_top:
+        ss.shop_date = ss.day_top
+        change_date()
+
+
 def change_date(history=False):
     if history:
         ss.shop_date = ss.saved_day
@@ -339,9 +418,72 @@ def change_date(history=False):
     if ss.shop_date:
         ss.business_day = ss.shop_date
         ss.preview_demo = False
+        for k in ("drop_bad", "drop_sound"):
+            ss.pop(k, None)
         ss.away = []
         ss.pop("s_off", None)
         ss.upload_n += 1
+
+
+def drop_zone(db, day, first):
+    """所有文件一起拖进来，自动认出是哪一种。"""
+    with st.container(key="shop_card_drop"):
+        st.subheader("把当天的文件拖进来" if first else "拖入新一天的文件", anchor=False)
+        st.caption("分时客流、收银小票、库存快照、月度台账和录音可以一起拖，不用分类。支持 CSV、Excel 和常见录音。日期看文件里写的，几天的一起拖也会分开存。")
+        files = st.file_uploader("把文件拖到这里", type=intake.TYPES, accept_multiple_files=True, max_upload_size=1000,
+                                 key=f"drop_{ss.upload_n}", label_visibility="collapsed") or []
+        sounds = [f for f in files if intake.is_sound(f.name)]
+        agree = not sounds or st.checkbox("录音已经告诉员工和顾客", key="drop_ok")
+        why = intake.audio.asr.missing() if sounds else ""
+        if why:
+            st.warning(f"{why}，录音暂时不能转写，其他文件照常分析。")
+        a, b = st.columns([1, 3], vertical_alignment="center")
+        if a.button("开始分析", key="drop_go", type="primary", width="stretch", disabled=not files or not agree):
+            good, bad = [], []
+            try:
+                good, bad = intake.take(db, ss.cfg, [(f.name, f.getvalue()) for f in files if f not in sounds])
+            except (sqlite3.Error, OSError) as e:
+                bad.append(f"没有存好，请重试。{e}")
+            if good:
+                ss.business_day = good[-1][1]
+                ss.pop("shop_date", None)
+                ss.away = []
+                ss.pop("s_off", None)
+            if sounds and not why:
+                ss.drop_sound = intake.hear(ss.cfg, ss.business_day, [(f.name, f.getvalue()) for f in sounds])
+                ss.pop("day_pick", None)
+            ss.update(preview_demo=False, upload_n=ss.upload_n + 1, drop_bad=bad)
+            if good:
+                ss.shop_message = "已导入 " + "、".join(f"{d:%m-%d}" for d in sorted({d for _, d in good})) + f"，现在看的是 {ss.business_day:%m-%d}。"
+            st.rerun()
+        if first and not files:
+            b.button("手边没有文件，先看模拟数据", key="see_demo", type="tertiary", on_click=ss.update, kwargs={"preview_demo": True})
+
+
+@st.fragment(run_every=3)
+def sound_state(ids):
+    every = [d for i in ids if (d := intake.audio.get(i))]
+    if not every:
+        return
+    left = [d for d in every if d["state"] in ("处理中", "等待")]
+    good = [(d, m) for d in every for m in d["moments"] if m["state"] == "做了"]
+    many = f"（{len(every) - len(left)}/{len(every)} 天）" if len(every) > 1 else ""
+    if left:
+        st.markdown(f"**录音 → 员工做法**　本机 AI 正在听{many}，听到的话会一句句出来")
+    else:
+        st.markdown(f"**录音 → 员工做法**　听完了{many}，找到 {len(good)} 段值得学的做法")
+    now = left[0] if left else every[-1]
+    if now["note"]:
+        st.warning(now["note"])
+    if len(every) > 1:
+        st.caption(now["day"])
+    for r in now["lines"][-8:]:
+        st.text(f"{intake.audio.clock(now, r['at'])}　{r['text']}")
+    for d, m in good:
+        st.success(f"{d['day'] + '　' if len(every) > 1 else ''}{m['kind']}　{m['action'] or '找到一段做法，请看原话'}")
+    if st.button("去录音页核对", key="sound_open", icon=":material/arrow_forward:", type="tertiary"):
+        navigate("day")
+        st.rerun()
 
 
 def data_sources(db, day, history):
@@ -353,7 +495,7 @@ def data_sources(db, day, history):
                 key="saved_day", disabled=not history, on_change=change_date, args=(True,))
     if ss.saved:
         st.caption("本店当天已保存　" + "　·　".join(f"{k} {ss.saved[k][0]}" for k in data.GROUPS if k in ss.saved))
-    st.caption("请使用获授权的脱敏 CSV。核对成功后保存到本机，替换本店所选营业日的同组数据。未导入的模块显示模拟数据。")
+    st.caption("请使用获授权的脱敏 CSV。核对成功后保存到本机，替换本店所选营业日的同组数据。")
     samples = [month.encode(month.FLOW_FIELDS, [(day,h,f) for h,f in zip(shops.hours(ss.cfg), ss.cfg["flow"])]),
                *pos.samples(day, ss.cfg), default_month(day)]
     names = ("分时客流", "收银小票", "库存快照", "月度台账")
@@ -374,40 +516,35 @@ def data_sources(db, day, history):
             ss.upload_n += 1
             ss.shop_message = (f"{day} · {opt}已保存到本店数据库。" if changed else f"{opt}与已存文件一致，没有重复写入。")
             st.rerun()
-    if b.button("回到已存数据" if ss.preview_demo else "查看模拟数据", key="clear_imports", disabled=not ss.saved):
+    if b.button("关掉模拟数据" if ss.preview_demo else "查看模拟数据", key="clear_imports"):
         ss.preview_demo = not ss.preview_demo
         ss.upload_n += 1
         st.rerun()
+    if ss.saved:
+        with st.popover("清空这一天导入的数据"):
+            st.write(f"会清掉本店 {day} 的客流、小票、库存和台账，页面回到刚打开的样子，可以重新拖一遍。标准、复核和录音不受影响。")
+            if st.button("确认清空", key="day_clear"):
+                data.clear(db, day)
+                for k in ("drop_bad", "drop_sound"):
+                    ss.pop(k, None)
+                ss.upload_n += 1
+                ss.shop_section = "overview"
+                ss.shop_message = f"已清空 {day} 导入的数据。"
+                st.rerun()
 
 
-def protection(db, shop, revision):
-    """只有店长视图提供整库恢复入口，复核前先看备份范围。"""
+def protection(db, shop):
+    """每天首次打开和数据变更后自动备份，平时不显示。没备份成才提醒店长。"""
     try:
-        recent = backup.ensure(db, shop)
+        backup.ensure(db, shop)
     except backup.ERRORS as exc:
         st.warning(f"本店自动备份未完成。已提交的数据仍保存在本机，请检查备份目录和可用空间。{exc}")
         if st.button("重试自动备份", key="backup_retry"):
             st.rerun()
-        return
-    if ss.shop_section != "overview":
-        return
-    with st.expander(f"数据备份与恢复 · 最近备份 {recent.when:%Y-%m-%d %H:%M:%S}"):
-        st.write(f"**{shop}**　每天首次使用和数据变更后自动备份。保留最近 14 份每日、10 份写入后、5 份恢复前备份。手动备份长期保留。")
-        st.caption("范围包括本店所有营业日的经营数据、员工设置、标准、交班与复核。独立的全天录音库不在此范围。")
-        st.caption(f"备份目录　{backup.folder(db)}")
-        st.caption("如果备份和数据库在同一块硬盘上，硬盘损坏时可能同时丢失。可在启动前设置独立备份盘。")
-        if st.button("立即备份", key="backup_now", icon=":material/backup:"):
-            try:
-                item = backup.manual(db, shop)
-            except backup.ERRORS as exc:
-                st.error(f"手动备份未完成。{exc}")
-            else:
-                ss.shop_message = f"已创建并校验本店备份　{item.label}"
-                st.rerun()
-        restore_control(db, shop, revision)
 
 
-def restore_control(db, shop, revision=None):
+def restore_control(db, shop):
+    """数据库缺失或损坏时才用到。"""
     items = {item.file.name: item for item in backup.history(db)}
     if not items:
         st.warning("未找到本店可供恢复的备份。请核对备份盘和备份目录。")
@@ -426,20 +563,12 @@ def restore_control(db, shop, revision=None):
         return
     span = f"共 {count} 个有导入记录的营业日，{first} 至 {last}" if count else "没有经营导入记录"
     st.write(f"校验通过 · {span}")
-    if revision is None:
-        st.warning("将使用所选备份重建整家店的数据库。如果损坏的原文件还在，会另外保留。")
-    else:
-        st.warning("恢复会将本店所有日期的数据和设置退回所选时间，并清空当前页面草稿。系统会先备份现状，可选“恢复前”版本撤回。")
-    token = f"{revision}_{selected}"
-    confirmed = st.checkbox(f"我确认将{shop}整库恢复到所选时间", key=f"confirm_{token}")
-    if st.button("恢复本店数据", key=f"restore_{token}", disabled=not confirmed) and confirmed:
+    st.warning("将使用所选备份重建整家店的数据库。如果损坏的原文件还在，会另外保留。")
+    confirmed = st.checkbox(f"我确认将{shop}整库恢复到所选时间", key=f"confirm_{selected}")
+    if st.button("恢复本店数据", key=f"restore_{selected}", disabled=not confirmed) and confirmed:
         try:
-            if revision is None:
-                original = backup.recover(db, shop, item)
-                note = f"损坏库保留在 {original}" if original else ""
-            else:
-                undo = backup.restore(db, shop, item, revision)
-                note = f"如需撤回，选择 {undo.label}。"
+            original = backup.recover(db, shop, item)
+            note = f"损坏库保留在 {original}" if original else ""
         except backup.ERRORS as exc:
             st.error(f"恢复未完成。{exc}")
         else:
@@ -511,10 +640,17 @@ def workbench(db, shop):
         ss.loaded_view = view
     inputs, errors = ss.imports, ss.load_errors
     release = skills.current(db)
-    mode = "模拟经营数据" if not inputs else "部分导入" if len(inputs)<3 else "文件导入"
+    demo = ss.preview_demo
+    mode = "模拟数据" if demo else "等待导入" if not inputs else "部分导入" if len(inputs)<3 else "文件导入"
     st.html(f"""<div class="shopbar"><div class="shopname"><span class="shoplogo">方</span>
     店有方 <small>店长工作台</small></div><div class="shopdate"><b>{mode}</b>{day:%Y 年 %m 月 %d 日}</div></div>""")
-    st.segmented_control("门店", list(shops.SHOPS), key="shop_pick", on_change=switch, label_visibility="collapsed", required=True)
+    with st.container(key="shop_switch", horizontal=True, horizontal_alignment="distribute", vertical_alignment="center"):
+        st.selectbox("门店", list(shops.SHOPS), key="shop_pick", on_change=switch, label_visibility="collapsed", width=300, help="点开选门店，也可以打字查找")
+        if len(history) > 1 and not demo:
+            ss.day_top = day if day in history else None
+            st.selectbox("看哪一天", history, key="day_top", on_change=pick_day, label_visibility="collapsed", width=190,
+                         placeholder="看哪一天", format_func=lambda d: f"{d:%Y-%m-%d}")
+        ask.render(db, ss.cfg, (inputs.get("收银与库存") or {}).get("stock"))
     with st.container(key="shop_nav"):
         for col, (key,(label, icon)) in zip(st.columns(len(SECTIONS)),SECTIONS.items()):
             col.button(label, key=f"nav_{key}", on_click=navigate, args=(key,), width="stretch",
@@ -524,30 +660,50 @@ def workbench(db, shop):
     if msg := ss.pop("shop_message",None):
         st.success(msg)
     if ss.preview_demo:
-        st.info("正在查看模拟数据。已存数据仍在，展开下方导入区可切回。")
+        st.info("正在查看模拟数据，不是你导入的。在门店总览最下面可以关掉。")
     elif errors:
         for kind, error in errors.items():
-            st.error(f"{kind}仍在本机，但无法使用。{error} 当前该模块显示模拟数据。")
+            st.error(f"{kind}仍在本机，但无法使用。{error}")
     if inputs:
-        st.caption("　·　".join(f"{key} {'已导入' if key in inputs else '模拟'}" for key in ("客流","收银与库存","月度台账"))
+        st.caption("　·　".join(f"{key} {'已导入' if key in inputs else '待导入'}" for key in ("客流","收银与库存","月度台账"))
                    + "　·　员工名册为" + ("店长填写" if ss.cfg["own"] else "模拟") + "")
-    if section in ("overview","schedule"):
-        plan = roster.plan(inputs.get("客流", ss.cfg["flow"]), ss.capacity, ss.away, ss.minimum, ss.cfg["staff"], shops.hours(ss.cfg))
-    if section in ("overview","cash"):
+    flow = inputs.get("客流", ss.cfg["flow"] if demo else None)
+    plan = cash = None
+    logs = []
+    if section in ("overview","schedule") and flow:
+        plan = roster.plan(flow, ss.capacity, ss.away, ss.minimum, ss.cfg["staff"], shops.hours(ss.cfg))
+    if section in ("overview","cash") and (demo or "收银与库存" in inputs):
         cash = inputs.get("收银与库存") or pos.analyze(day, shop=ss.cfg)
         logs = pos.handovers(db,cash)
     if section == "overview":
-        home(plan,cash,release,logs)
-        if ("客流" in inputs) == ("收银与库存" in inputs):
+        if not inputs and not demo:
+            drop_zone(db, day, True)
+        if ss.get("drop_sound"):
+            with st.container(key="shop_card_sound"):
+                sound_state(ss.drop_sound)
+        for line in ss.get("drop_bad") or ():
+            st.error(line)
+        if inputs:
+            with st.expander("拖入新一天的文件", icon=":material/upload_file:"):
+                drop_zone(db, day, False)
+        if plan or cash:
+            home(plan,cash,release,logs)
+        elif inputs:
+            st.info("台账已导入，点“月度考核”查看。客流、小票和库存还没有拖进来。")
+        if plan and cash:
             with st.expander("分时对照 · 预计进店、建议排班与实际小票"):
                 st.caption("小票按销售单号去重。预计进店量和实际购买笔数口径不同，不用小票量推算进店人数。")
                 st.dataframe([{"时段":f"{r['hour']:02d}:00","预计进店":r["flow"],"销售单数":n,
                                "所需人数":r["need"], "建议人数":len(r["staff"]), "建议主收银":r["cashier"] or "缺岗"}
                               for r,n in zip(plan["rows"],cash["hourly"])], hide_index=True, width="stretch")
-    elif section == "schedule":
-        schedule(day,plan)
-    elif section == "cash":
+    elif section == "schedule" and plan:
+        schedule(day, plan, db, history)
+    elif section == "cash" and cash:
         cash_view(db,cash,logs)
+    elif section in ("schedule", "cash") or section == "month" and not demo and "月度台账" not in inputs:
+        with st.container(key="shop_card_empty"):
+            st.write({"schedule": "还没有当天的分时客流，排不出班。", "cash": "还没有当天的小票和库存。", "month": "还没有这个月的台账。"}[section])
+            jump("去拖入文件", "overview", "go_drop")
     elif section == "talent":
         with st.container(key="shop_card_talent"):
             teaching.render(day,db,shop)
@@ -563,8 +719,7 @@ def workbench(db, shop):
     if section not in ("talent", "day"):
         with st.expander("切换营业日 · 下载样表与导入数据"):
             data_sources(db,day,history)
-    protection(db, shop, revision)
-    st.caption("四家店各用各的标准、时间和名册　·　本机试用　·　排班待店长确认　·　收银与库存只读核对　·　未接入企业系统")
+    protection(db, shop)
 
 
 if __name__ == "__main__":

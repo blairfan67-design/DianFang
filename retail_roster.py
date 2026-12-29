@@ -18,10 +18,10 @@ STAFF = {
 
 
 def _choices(person, base):
-    """四小时短班连续上岗，六小时长班工作 2–4 小时后休息一小时。"""
+    """四小时短班连续上岗，六小时班工作 2–4 小时后休息一小时，八小时班工作 3–5 小时后休息一小时。"""
     hours = person["hours"]
-    rests = (2, 3, 4) if hours == 6 else (None,)
-    span = hours + int(hours == 6)
+    rests = {6: (2, 3, 4), 8: (3, 4, 5)}.get(hours, (None,))
+    span = hours + int(hours > 4)
     for start in range(person["start"], person["end"] - span + 1):
         for rest in rests:
             shift = tuple(start + offset for offset in range(span) if offset != rest)
@@ -32,7 +32,7 @@ LIMIT = 60_000  # 组合再多就不逐个试了
 
 
 def _best(team, need, flow, staff, hours):
-    """先保收银和开门，再减缺口、覆盖高峰，最后少调人。组合少时全部试一遍，多时从固定班出发两人两人地调。"""
+    """先保收银和开门，再减缺口、覆盖高峰，再少调人，都一样好时把休息放在客人少的时候。组合少时全部试一遍，多时从固定班出发两人两人地调。"""
     base = hours[0]
     options = [list(_choices(staff[p], base)) for p in team]
     qualified = [i for i, p in enumerate(team) if staff[p]["cashier"]]
@@ -48,12 +48,13 @@ def _best(team, need, flow, staff, hours):
         for slots, _, _ in shifts:
             for h in slots:
                 counts[h - base] += 1
-        gap = peak = 0
+        gap = peak = idle = 0
         for n, count, guests in zip(need, counts, flow):
+            idle -= count * guests
             if n > count:
                 gap += n - count
                 peak += (n - count) * guests
-        return missed, counts.count(0), gap, peak, sum(s[2] for s in shifts)
+        return missed, counts.count(0), gap, peak, sum(s[2] for s in shifts), idle
 
     best = picked = None
     if prod(map(len, options)) <= LIMIT:

@@ -20,3 +20,5 @@ cache/
 private/
 .claude/
 /data/店有方模拟数据/
+/data/现场演示文件/
+/data/*.zip
