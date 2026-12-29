@@ -233,8 +233,6 @@ def show(d, go):
     st.markdown("**这一天值得学的**")
     if not good:
         st.info("这一天没有找到写得清楚的做法。可以换一天，或者直接粘贴记录。")
-    else:
-        st.caption("“确认”看的是做完后发生了什么变化。没有可靠反馈时，可以选一种核实方法，也可以留空，照常采用这段做法。")
     if any(not m["ask"] for m in good):
         st.info("这一天是旧版本整理的，还没有判断依据和考题。")
         if st.button("补上判断依据和考题", key="day_more"):
@@ -246,7 +244,6 @@ def show(d, go):
                 return
             st.rerun()
     if any(m["proof_info"] is None for m in good):
-        st.caption("旧记录可从已保存的转写中提取确认。这一步不复听音频，保留店长的修改。")
         if st.button("从已有转写提取确认", key="day_confirm"):
             try:
                 with st.spinner("正在逐段核对原话…"):
