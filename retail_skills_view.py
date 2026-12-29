@@ -32,6 +32,8 @@ def render(day, db_path, shop=""):
                     st.markdown(f"**{item['kind']}**")
                     st.text(item["action"])
                     st.text(f"看到　{item.get('cue') or '未写'}\n为什么　{item['reason']}\n怎么确认　{item.get('proof') or '未写'}\n依据　{item['source']}　“{item['quote']}”")
+                    if item.get("proof_source"):
+                        st.caption("确认来源 · " + item["proof_source"])
                     st.text("面试题　" + "\n　　　　".join(skills.exercise(release, item["kind"], "hire")["prompts"]))
                     if other := item.get("contrast"):
                         st.text(f"{other} 对照　{release['contrasts'][other]}")
@@ -83,7 +85,8 @@ def build(day, db_path, shop):
     if not usable:
         st.info("还缺可以核对的动作。请补充员工当时看到了什么、做了什么。")
         return
-    key = hashlib.sha256(repr((day, text, other)).encode()).hexdigest()[:16]
+    source_drafts = heard["drafts"] if source == "全天录音" else None
+    key = hashlib.sha256(repr((day, source, text, other, source_drafts)).encode()).hexdigest()[:16]
     if ss.get("skill_input") != key:
         ss.skill_input = key
         ss.skill_draft = ((heard["drafts"], "全天录音 · 本机 AI 整理", []) if source == "全天录音" else
@@ -128,7 +131,11 @@ def build(day, db_path, shop):
             cue = st.text_input("看到什么情况", base.get("cue", ""), key=args+"_cue", placeholder=blank)
             reason = st.text_input("为什么这样选 · 由店长写", base.get("reason", ""), key=args+"_reason")
             action = st.text_input("怎么做", base.get("action", ""), key=args+"_action")
-            proof = st.text_input("怎么确认有效", base.get("proof", ""), key=args+"_proof", placeholder=blank)
+            proof = st.text_input("怎么确认有效", base.get("proof", ""), key=args+"_proof", placeholder="可留空").strip()
+            proof_source = ""
+            if proof:
+                proof_source = (base.get("proof_source") if proof == base.get("proof") else None) or "店长补充"
+                st.caption("确认来源 · " + proof_source)
             st.markdown("**拿来考人的题**")
             names = [args + f"_ask{n}" for n in range(4)]
             ask = base.get("ask") or skills.PRACTICES[kind]
@@ -143,7 +150,7 @@ def build(day, db_path, shop):
             if any(skills.leaks(t, action) for t in tests):
                 st.warning("题目里带出了做法，等于把答案告诉了对方，请改一下。")
             if st.checkbox(f"已核对“{kind}”的做法和题目", key=args+"_ok"):
-                selected.append(dict(kind=kind, source=src, quote=quote, contrast=contrast, cue=cue.strip(), proof=proof.strip(),
+                selected.append(dict(kind=kind, source=src, quote=quote, contrast=contrast, cue=cue.strip(), proof=proof, proof_source=proof_source,
                                      action=action.strip(), reason=reason.strip(), ask=dict(hire=tests[:2], train=tests[2:])))
     manager = st.text_input("店长代号", placeholder="例 M09", key="skill_manager", max_chars=32)
     if st.button("发布试行标准", key="skill_publish", type="primary"):

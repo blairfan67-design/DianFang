@@ -7,6 +7,9 @@ import streamlit as st
 
 import asr
 import day_audio as audio
+import day_proof
+import retail_data as data
+import retail_month as month
 
 DEMOS = {s: pathlib.Path(__file__).parent / "data/samples" / f"模拟全天_{s}.json" for s in audio.SHOPS}
 
@@ -145,6 +148,76 @@ def working(i):
         st.text(f"{audio.clock(d, m['at'])}　{m['kind']}　{m['action'] or m['state']}")
 
 
+def _save_confirmation(day_id, moment_id, key, choice=None):
+    ss = st.session_state
+    value = ss[key] if choice is None else choice
+    audio.edit_proof(day_id, moment_id, value.strip())
+    ss[key] = value.strip()
+
+
+def _proof_editor(d, m, scene, inputs):
+    """确认可以留空。店长编辑始终和机器选出的原话分开保存。"""
+    info = json.loads(m["proof_info"] or "{}")
+    choices = info.get("choices", [])
+    quote = m["proof"] or ""
+    if not info and not day_proof.eligible(quote):
+        quote = ""
+    current = m["proof_edit"] if m["proof_edit"] is not None else quote
+    key = f"confirm_{d['id']}_{m['id']}_{int(bool(info))}"
+    ss = st.session_state
+    ss.setdefault(key, current)
+    source = "转写原话" if info.get("replayed") else "已有转写，未复听"
+    if quote:
+        label = source if info else "旧版摘录，建议复查"
+        st.text(f"确认 · {label}　“{quote}”")
+    elif info:
+        st.text("确认 · 暂无可靠结果")
+    if pending := info.get("pending"):
+        st.text(f"{info.get('reason') or '转写待核实'}，请核对原话　“{pending}”")
+    for note in day_proof.business(d, m, scene, inputs, ss.cfg):
+        st.caption(f"经营参考 · {d['day']}　{note}")
+
+    with st.expander("修改确认或留空" if quote else "补充确认 · 可留空", expanded=not quote):
+        if pending:
+            st.button("核实后使用这句转写", key=key+"_pending", on_click=_save_confirmation,
+                      args=(d["id"], m["id"], key, pending))
+        if choices:
+            st.caption("AI 建议的是核实方法。选一项后可以修改，核实后再用于标准。")
+            for n, choice in enumerate(choices):
+                st.button(choice, key=f"{key}_option_{n}", on_click=_save_confirmation,
+                          args=(d["id"], m["id"], key, choice))
+        elif not quote and info:
+            if st.button("本机 AI 生成核实方法", key=key+"_generate"):
+                try:
+                    with st.spinner("正在本机生成…"):
+                        audio.suggest_proof(d["id"], m, scene)
+                except audio.model.ModelUnavailable:
+                    st.warning("本机 AI 暂时不可用，可手动补充或留空。")
+                else:
+                    st.rerun()
+        value = st.text_input("怎么确认有效", key=key, placeholder="没把握可留空",
+                              on_change=_save_confirmation, args=(d["id"], m["id"], key)).strip()
+        if value:
+            st.button("留空", key=key+"_blank", type="tertiary", on_click=_save_confirmation,
+                      args=(d["id"], m["id"], key, ""))
+        if quote and value != quote:
+            st.button("恢复原话", key=key+"_reset", type="tertiary", on_click=_save_confirmation,
+                      args=(d["id"], m["id"], key, quote))
+    if not value:
+        origin = ""
+    elif value == quote:
+        origin = source if info else "旧版摘录"
+    elif value == pending:
+        origin = "店长核实的转写"
+    elif value in choices:
+        origin = "店长选用的 AI 核实方法"
+    else:
+        origin = "店长补充"
+    if value != quote:
+        st.text(f"用于提炼 · {origin or '留空'}　{value}")
+    return value, origin
+
+
 def show(d, go):
     ss = st.session_state
     text = {r["id"]: r["text"] for r in d["lines"]}
@@ -160,6 +233,8 @@ def show(d, go):
     st.markdown("**这一天值得学的**")
     if not good:
         st.info("这一天没有找到写得清楚的做法。可以换一天，或者直接粘贴记录。")
+    else:
+        st.caption("“确认”看的是做完后发生了什么变化。没有可靠反馈时，可以选一种核实方法，也可以留空，照常采用这段做法。")
     if any(not m["ask"] for m in good):
         st.info("这一天是旧版本整理的，还没有判断依据和考题。")
         if st.button("补上判断依据和考题", key="day_more"):
@@ -170,14 +245,32 @@ def show(d, go):
                 st.warning(f"{e}。已经补好的都保留着。")
                 return
             st.rerun()
+    if any(m["proof_info"] is None for m in good):
+        st.caption("旧记录可从已保存的转写中提取确认。这一步不复听音频，保留店长的修改。")
+        if st.button("从已有转写提取确认", key="day_confirm"):
+            try:
+                with st.spinner("正在逐段核对原话…"):
+                    audio.catch_up(d["id"], confirmations_only=True)
+            except audio.model.ModelUnavailable as e:
+                st.warning(f"{e}。已处理的段落会保留。")
+            else:
+                st.rerun()
+    inputs = {}
+    if good and not ss.get("preview_demo") and d["source"] != "模拟录音" and d["shop"] == ss.cfg["name"]:
+        # 录音和经营看板可以分别选日期，不复用看板当前营业日的数字。
+        inputs, _, errors = data.load(month.location(d["shop"]), date.fromisoformat(d["day"]), ss.cfg)
+        if "收银与库存" in errors:
+            st.caption("录音当天的小票或库存未通过校验，暂时无法辅助核对。")
     picked = []
     for m in good:
         with st.container(border=True, key=f"glass_day_{m['id']}"):
             a, b = st.columns([6, 1], vertical_alignment="center")
             a.markdown(f"**{audio.clock(d, m['at'])}　{m['kind']}**")
-            a.text(f"看到　{'“' + m['cue'] + '”' if m['cue'] else '原话里没有，等店长补'}\n做法　{m['action'] or 'AI 没写出来，请看原话'}\n确认　{'“' + m['proof'] + '”' if m['proof'] else '原话里没有，等店长补'}")
+            a.text(f"看到　{m['cue'] or '未提取到现场线索'}\n做法　{m['action'] or 'AI 没写出来，请看原话'}")
+            with a:
+                value, origin = _proof_editor(d, m, said(m), inputs)
             if b.checkbox("采用", key=f"day_use_{m['id']}"):
-                picked.append(m)
+                picked.append(dict(m, proof=value, proof_source=origin))
             if m["note"]:
                 a.caption(m["note"])
             if any("否定" in asr.risky(r["text"]) for r in said(m)):
@@ -199,7 +292,7 @@ def show(d, go):
         ss.skill_day = dict(day=date.fromisoformat(d["day"]), who=d["who"], shop=d["shop"], sample=d["source"] == "模拟录音",
                             text="\n".join(map(line, picked)), other="\n".join(map(line, other)),
                             drafts=[dict(kind=m["kind"], source=f"R{n}", quote=text[m["line"]], action=m["action"], reason="", scene=m["scene"],
-                                         cue=m["cue"], why=m["why"], proof=m["proof"], ask=json.loads(m["ask"] or "null"),
+                                         cue=m["cue"], why=m["why"], proof=m["proof"], proof_source=m["proof_source"], ask=json.loads(m["ask"] or "null"),
                                          contrast=next((f"C{k}" for k, x in enumerate(other, 1) if x["kind"] == m["kind"]), "")) for n, m in enumerate(picked, 1)])
         ss.skill_source = "全天录音"
         go("talent", "提炼标准")
